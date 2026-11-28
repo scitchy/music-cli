@@ -1051,7 +1051,7 @@ impl App {
 
     pub fn install_yt_dlp(&mut self) {
         self.yt_busy = true;
-        self.set_status("Скачиваю официальный yt-dlp.exe с GitHub...");
+        self.set_status("Скачиваю официальный yt-dlp с GitHub...");
         let _ = self.stream_req_tx.try_send(StreamRequest::YtInstallHelper);
     }
 
@@ -1103,16 +1103,23 @@ impl App {
     }
 
     pub fn toggle_output_mode(&mut self) {
-        self.config.output_mode = match self.config.output_mode {
-            OutputMode::Shared => OutputMode::Exclusive,
-            OutputMode::Exclusive => OutputMode::Shared,
-        };
-        save_config(&self.config);
-        let _ = self.audio.cmd_tx.send(AudioCommand::SetDevice {
-            device_name: self.config.audio_device.clone(),
-            mode: self.config.output_mode,
-        });
-        self.set_status(format!("Режим вывода: WASAPI {:?}", self.config.output_mode));
+        #[cfg(windows)]
+        {
+            self.config.output_mode = match self.config.output_mode {
+                OutputMode::Shared => OutputMode::Exclusive,
+                OutputMode::Exclusive => OutputMode::Shared,
+            };
+            save_config(&self.config);
+            let _ = self.audio.cmd_tx.send(AudioCommand::SetDevice {
+                device_name: self.config.audio_device.clone(),
+                mode: self.config.output_mode,
+            });
+            self.set_status(format!("Режим вывода: WASAPI {:?}", self.config.output_mode));
+        }
+        #[cfg(not(windows))]
+        {
+            self.set_status("На Linux вывод идёт через ALSA / PipeWire — выбери устройство ниже");
+        }
     }
 
     pub fn move_active_list(&mut self, delta: isize) {

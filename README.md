@@ -1,30 +1,56 @@
 # music-cli
 
-Быстрый портативный Hi-Res аудиоплеер для терминала Windows на Rust (`ratatui` + `symphonia` + `cpal` / `wasapi` + `rustfft`).
+Быстрый портативный Hi-Res аудиоплеер для терминала (Windows и Linux) на Rust (`ratatui` + `symphonia` + `cpal` / `wasapi` + `rustfft`).
 
-## Установка одной командой (Windows PowerShell)
+## Установка одной командой
+
+### Linux (x86_64)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/noobsera13-hash/music-cli/main/install.sh | sh
+```
+
+### Windows (PowerShell)
 
 ```powershell
 irm https://raw.githubusercontent.com/noobsera13-hash/music-cli/main/install.ps1 | iex
 ```
 
+### Windows (CMD / Командная строка)
+
+```cmd
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/noobsera13-hash/music-cli/main/install.ps1 | iex"
+```
+
 После установки открывай любой терминал и пиши:
 
-```powershell
+```sh
 music
 ```
 
 - Если открыть терминал прямо внутри папки с музыкой и написать `music`, плеер сразу откроет треки из этой папки.
-- Можно передать папку явно: `music "D:\Music"`.
+- Можно передать папку явно: `music ~/Music` (Linux) или `music "D:\Music"` (Windows).
 - Подпапки внутри библиотеки автоматически работают как плейлисты.
+
+### Сборка из исходников на Linux
+
+Нужны `rust` (`cargo`), `pkg-config` и заголовочные файлы ALSA:
+- Debian / Ubuntu: `sudo apt install libasound2-dev pkg-config`
+- Fedora: `sudo dnf install alsa-lib-devel pkgconf-pkg-config`
+- Arch: `sudo pacman -S alsa-lib pkgconf`
+
+```sh
+cargo build --release --locked
+cp target/release/term-player ~/.local/bin/music
+```
 
 ## Возможности
 
-- **Hi-Res локальный звук из коробки (один `.exe`, без DLL):** FLAC, WAV, ALAC, MP3, OGG, Opus, AAC/M4A, sinc-ресемплинг (`rubato`), WASAPI Shared + событийный **WASAPI Exclusive** с выбором ЦАП (`O`).
+- **Hi-Res локальный звук из коробки (один бинарник):** FLAC, WAV, ALAC, MP3, OGG, Opus, AAC/M4A, sinc-ресемплинг (`rubato`), на Linux вывод через ALSA / PipeWire / PulseAudio (F32/F64/I32/I16/U16), на Windows — WASAPI Shared + событийный **WASAPI Exclusive** с выбором ЦАП (`O`).
 - **Обложки и визуализация:** 6-регионный shape-aware `ascii` (чистые цветные символы без закраски фона) и `hd` (`▀`), режимы `диск` / `3d ось` / `статика` (`V`), анимация сборки частицами, FFT-визуализатор (`eq` / `орбита` / `выкл`, клавиша `E`).
 - **Режим Zen (`Tab` / `F`):** 3 раскладки по `L` (`обложка+текст`, `башни`, `обложка|текст`) с синхронизированными караоке-субтитрами и подсветкой активного слова (`.lrc`, встроенные теги, автопоиск `lrclib.net` + кэш).
 - **Стриминг:**
-  - **YouTube Music (`2`):** быстрый поиск строго по песням, стрим с перемоткой (HTTP Range + LRU), скачивание трека (`D`), автоустановка `yt-dlp.exe` одной кнопкой (`I`), поддержка `cookies.txt`.
+  - **YouTube Music (`2`):** быстрый поиск строго по песням, стрим с перемоткой (HTTP Range + LRU), скачивание трека (`D`), автоустановка `yt-dlp` одной кнопкой (`I`), поддержка `cookies.txt` (`~/.config/term-player/cookies.txt` на Linux / `%LOCALAPPDATA%\term-player\cookies.txt` на Windows).
   - **Интернет-радио (`3`):** 21 кураторская станция (включая Radio Paradise FLAC, SomaFM, Nightride FM, Radio Record) + поиск по `radio-browser.info`, ICY-метаданные, избранное (`B`).
 
 ## Основные клавиши

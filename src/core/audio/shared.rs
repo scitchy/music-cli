@@ -146,6 +146,22 @@ impl SharedOutput {
                     None,
                 )
                 .map_err(|e| format!("Ошибка открытия F32 потока: {e}"))?,
+            SampleFormat::F64 => device
+                .build_output_stream(
+                    config,
+                    move |data: &mut [f64], _| engine_cb.fill_f64(data),
+                    err_fn,
+                    None,
+                )
+                .map_err(|e| format!("Ошибка открытия F64 потока: {e}"))?,
+            SampleFormat::I32 => device
+                .build_output_stream(
+                    config,
+                    move |data: &mut [i32], _| engine_cb.fill_i32(data),
+                    err_fn,
+                    None,
+                )
+                .map_err(|e| format!("Ошибка открытия I32 потока: {e}"))?,
             SampleFormat::I16 => device
                 .build_output_stream(
                     config,
@@ -297,6 +313,42 @@ impl CallbackState {
                 }
             } else {
                 frame[0] = (l + r) * 0.5;
+            }
+        }
+    }
+
+    fn fill_f64(&mut self, data: &mut [f64]) {
+        let ch = self.channels.max(1);
+        for frame in data.chunks_mut(ch) {
+            let (l, r) = self.next_stereo_frame();
+            if ch >= 2 {
+                frame[0] = l as f64;
+                frame[1] = r as f64;
+                for s in frame.iter_mut().skip(2) {
+                    *s = 0.0;
+                }
+            } else {
+                frame[0] = ((l + r) * 0.5) as f64;
+            }
+        }
+    }
+
+    fn fill_i32(&mut self, data: &mut [i32]) {
+        let ch = self.channels.max(1);
+        let scale = i32::MAX as f64;
+        for frame in data.chunks_mut(ch) {
+            let (l, r) = self.next_stereo_frame();
+            let li = (l as f64 * scale).clamp(i32::MIN as f64, i32::MAX as f64) as i32;
+            let ri = (r as f64 * scale).clamp(i32::MIN as f64, i32::MAX as f64) as i32;
+            if ch >= 2 {
+                frame[0] = li;
+                frame[1] = ri;
+                for s in frame.iter_mut().skip(2) {
+                    *s = 0;
+                }
+            } else {
+                frame[0] = (((l + r) as f64 * 0.5) * scale)
+                    .clamp(i32::MIN as f64, i32::MAX as f64) as i32;
             }
         }
     }

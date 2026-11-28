@@ -54,9 +54,9 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 app.folder_input.pop();
             }
             KeyCode::Enter => {
-                let raw = app.folder_input.trim().trim_matches('"');
+                let raw = app.folder_input.trim().trim_matches(|c| c == '"' || c == '\'');
                 let target = if !raw.is_empty() {
-                    std::path::PathBuf::from(raw)
+                    crate::config::expand_user_path(raw)
                 } else if let Some((_, p)) = app.folder_presets.get(app.folder_preset_idx) {
                     p.clone()
                 } else {

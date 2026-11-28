@@ -1,6 +1,6 @@
 [package]
 name = "term-player"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Hi-Res terminal audio player with ASCII art animations, FFT visualizer, lyrics, and streaming"
 
@@ -29,12 +29,12 @@ ringbuf = "=0.4.8"
 crossbeam-channel = "=0.5.15"
 
 # DSP & Artwork
-rustfft = { version = "=6.4.1", default-features = false, features = ["avx", "sse"] }
+rustfft = { version = "=6.4.1", default-features = false, features = ["avx", "sse", "neon"] }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 
 # TUI
 ratatui = { version = "=0.30.2", default-features = false, features = ["crossterm_0_29"] }
-crossterm = { version = "=0.29.0", default-features = false, features = ["events", "windows", "bracketed-paste"] }
+crossterm = { version = "=0.29.0", default-features = false, features = ["events", "bracketed-paste"] }
 
 # Metadata, serialization, utilities
 lofty = { version = "=0.25.5", default-features = false, features = ["id3v2_compression_support"] }
@@ -48,6 +48,7 @@ unicode-width = "=0.2.2"
 
 [target.'cfg(windows)'.dependencies]
 wasapi = "=0.27.0"
+crossterm = { version = "=0.29.0", default-features = false, features = ["windows"] }
 
 [profile.release]
 lto = "thin"

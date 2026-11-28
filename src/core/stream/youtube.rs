@@ -14,6 +14,24 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[cfg(windows)]
+pub const YT_DLP_BIN_NAME: &str = "yt-dlp.exe";
+#[cfg(not(windows))]
+pub const YT_DLP_BIN_NAME: &str = "yt-dlp";
+
+#[cfg(windows)]
+const YT_DLP_RELEASE_URL: &str =
+    "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const YT_DLP_RELEASE_URL: &str =
+    "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux_aarch64";
+#[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
+const YT_DLP_RELEASE_URL: &str =
+    "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux";
+#[cfg(all(not(windows), not(target_os = "linux")))]
+const YT_DLP_RELEASE_URL: &str =
+    "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp";
+
 #[derive(Debug, Clone)]
 pub enum StreamRequest {
     YtSearch { query: String },
@@ -44,18 +62,18 @@ pub fn find_yt_dlp() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        let local = dir.join("yt-dlp.exe");
+        let local = dir.join(YT_DLP_BIN_NAME);
         if local.is_file() {
             return Some(local);
         }
     }
-    let managed = app_data_dir().join("bin").join("yt-dlp.exe");
+    let managed = app_data_dir().join("bin").join(YT_DLP_BIN_NAME);
     if managed.is_file() {
         return Some(managed);
     }
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            let cand = dir.join("yt-dlp.exe");
+            let cand = dir.join(YT_DLP_BIN_NAME);
             if cand.is_file() {
                 return Some(cand);
             }
@@ -320,9 +338,9 @@ fn yt_search(query: &str) -> StreamResult {
 
     // Fallback for direct URLs / playlists
     let Some(bin) = find_yt_dlp() else {
-        return StreamResult::Error(
-            "yt-dlp.exe не найден. Нажми I во вкладке YouTube, чтобы скачать автоматически.".into(),
-        );
+        return StreamResult::Error(format!(
+            "{YT_DLP_BIN_NAME} не найден. Нажми I во вкладке YouTube, чтобы скачать автоматически."
+        ));
     };
     let target = if q.starts_with("http://") || q.starts_with("https://") {
         q.to_string()
@@ -343,7 +361,7 @@ fn yt_search(query: &str) -> StreamResult {
         .output();
 
     let Ok(out) = out else {
-        return StreamResult::Error("Не удалось запустить yt-dlp.exe".into());
+        return StreamResult::Error(format!("Не удалось запустить {YT_DLP_BIN_NAME}"));
     };
     if !out.status.success() && out.stdout.is_empty() {
         let err = String::from_utf8_lossy(&out.stderr);
@@ -421,7 +439,7 @@ fn run_yt_dlp_with_auth(bin: &PathBuf, extra_args: &[&str]) -> Result<std::proce
         cmd.arg("--cookies").arg(&cookies_path).args(extra_args);
         let out = cmd
             .output()
-            .map_err(|e| format!("Не удалось запустить yt-dlp.exe: {e}"))?;
+            .map_err(|e| format!("Не удалось запустить {YT_DLP_BIN_NAME}: {e}"))?;
         if out.status.success() {
             return Ok(out);
         }
@@ -431,7 +449,7 @@ fn run_yt_dlp_with_auth(bin: &PathBuf, extra_args: &[&str]) -> Result<std::proce
     let out = hidden_cmd(bin)
         .args(extra_args)
         .output()
-        .map_err(|e| format!("Не удалось запустить yt-dlp.exe: {e}"))?;
+        .map_err(|e| format!("Не удалось запустить {YT_DLP_BIN_NAME}: {e}"))?;
     if out.status.success() {
         return Ok(out);
     }
@@ -447,7 +465,7 @@ fn run_yt_dlp_with_auth(bin: &PathBuf, extra_args: &[&str]) -> Result<std::proce
 
     // 3. Automatic browser cookie fallback (Firefox first because it never locks DB while open)
     let mut browser_locked = false;
-    for browser in ["firefox", "vivaldi", "chrome", "edge"] {
+    for browser in ["firefox", "vivaldi", "chrome", "chromium", "brave", "edge"] {
         let mut cmd = hidden_cmd(bin);
         cmd.args(["--cookies-from-browser", browser]).args(extra_args);
         if let Ok(attempt) = cmd.output() {
@@ -471,7 +489,7 @@ fn run_yt_dlp_with_auth(bin: &PathBuf, extra_args: &[&str]) -> Result<std::proce
         ))
     } else {
         Err(format!(
-            "YouTube просит авторизацию. Экспортируй cookies.txt в {} (или рядом с .exe).",
+            "YouTube просит авторизацию. Экспортируй cookies.txt в {} (или рядом с бинарником).",
             cookies_hint.display()
         ))
     }
@@ -479,9 +497,9 @@ fn run_yt_dlp_with_auth(bin: &PathBuf, extra_args: &[&str]) -> Result<std::proce
 
 fn yt_resolve(item: &YtTrackItem) -> StreamResult {
     let Some(bin) = find_yt_dlp() else {
-        return StreamResult::Error(
-            "yt-dlp.exe не найден. Нажми I во вкладке YouTube, чтобы скачать.".into(),
-        );
+        return StreamResult::Error(format!(
+            "{YT_DLP_BIN_NAME} не найден. Нажми I во вкладке YouTube, чтобы скачать."
+        ));
     };
 
     let args = [
@@ -560,7 +578,7 @@ fn yt_resolve(item: &YtTrackItem) -> StreamResult {
 
 fn yt_download(item: &YtTrackItem, dest_dir: &PathBuf) -> StreamResult {
     let Some(bin) = find_yt_dlp() else {
-        return StreamResult::Error("yt-dlp.exe не найден".into());
+        return StreamResult::Error(format!("{YT_DLP_BIN_NAME} не найден"));
     };
     let _ = std::fs::create_dir_all(dest_dir);
     let template = dest_dir.join("%(uploader)s - %(title)s.%(ext)s");
@@ -586,34 +604,42 @@ fn yt_download(item: &YtTrackItem, dest_dir: &PathBuf) -> StreamResult {
 }
 
 fn install_yt_dlp_helper() -> StreamResult {
-    let url = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(90)))
         .user_agent("term-player/0.1")
         .build()
         .new_agent();
 
-    let mut resp = match agent.get(url).call() {
+    let mut resp = match agent.get(YT_DLP_RELEASE_URL).call() {
         Ok(r) => r,
-        Err(e) => return StreamResult::Error(format!("Не удалось скачать yt-dlp.exe: {e}")),
+        Err(e) => {
+            return StreamResult::Error(format!("Не удалось скачать {YT_DLP_BIN_NAME}: {e}"));
+        }
     };
 
     let mut bytes = Vec::with_capacity(16 * 1024 * 1024);
     if let Err(e) = resp.body_mut().as_reader().read_to_end(&mut bytes) {
-        return StreamResult::Error(format!("Ошибка загрузки yt-dlp.exe: {e}"));
+        return StreamResult::Error(format!("Ошибка загрузки {YT_DLP_BIN_NAME}: {e}"));
     }
 
     let target = std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(|d| d.join("yt-dlp.exe")))
+        .and_then(|p| p.parent().map(|d| d.join(YT_DLP_BIN_NAME)))
         .filter(|p| atomic_write(p, &bytes).is_ok())
         .or_else(|| {
-            let managed = app_data_dir().join("bin").join("yt-dlp.exe");
+            let managed = app_data_dir().join("bin").join(YT_DLP_BIN_NAME);
             atomic_write(&managed, &bytes).ok().map(|_| managed)
         });
 
     match target {
-        Some(path) => StreamResult::YtHelperInstalled(path),
-        None => StreamResult::Error("Не удалось сохранить yt-dlp.exe на диск".into()),
+        Some(path) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+            }
+            StreamResult::YtHelperInstalled(path)
+        }
+        None => StreamResult::Error(format!("Не удалось сохранить {YT_DLP_BIN_NAME} на диск")),
     }
 }

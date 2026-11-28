@@ -52,12 +52,36 @@ impl Default for AppConfig {
 }
 
 pub fn app_data_dir() -> PathBuf {
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+    #[cfg(windows)]
+    if let Ok(local) = std::env::var("LOCALAPPDATA")
+        && !local.is_empty()
+    {
         let dir = PathBuf::from(local).join("term-player");
         if fs::create_dir_all(&dir).is_ok() {
             return dir;
         }
     }
+
+    #[cfg(not(windows))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+            && !xdg.is_empty()
+        {
+            let dir = PathBuf::from(xdg).join("term-player");
+            if fs::create_dir_all(&dir).is_ok() {
+                return dir;
+            }
+        }
+        if let Ok(home) = std::env::var("HOME")
+            && !home.is_empty()
+        {
+            let dir = PathBuf::from(home).join(".config").join("term-player");
+            if fs::create_dir_all(&dir).is_ok() {
+                return dir;
+            }
+        }
+    }
+
     let fallback = std::env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
         .join(".term-player");
@@ -152,17 +176,56 @@ pub fn suggested_music_folders() -> Vec<(String, PathBuf)> {
     if let Ok(cwd) = std::env::current_dir() {
         out.push((format!("текущая папка ({})", cwd.display()), cwd));
     }
-    let preferred = PathBuf::from(DEFAULT_USER_MUSIC_DIR);
-    if preferred.is_dir() {
-        out.push((format!("{}", preferred.display()), preferred));
+    #[cfg(windows)]
+    {
+        let preferred = PathBuf::from(DEFAULT_USER_MUSIC_DIR);
+        if preferred.is_dir() {
+            out.push((format!("{}", preferred.display()), preferred));
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            let music = PathBuf::from(profile).join("Music");
+            if music.is_dir() && !out.iter().any(|(_, p)| p == &music) {
+                out.push((format!("Музыка ({})", music.display()), music));
+            }
+        }
     }
-    if let Ok(profile) = std::env::var("USERPROFILE") {
-        let music = PathBuf::from(profile).join("Music");
-        if music.is_dir() && !out.iter().any(|(_, p)| p == &music) {
-            out.push((format!("Музыка ({})", music.display()), music));
+    #[cfg(not(windows))]
+    {
+        if let Ok(xdg_music) = std::env::var("XDG_MUSIC_DIR")
+            && !xdg_music.is_empty()
+        {
+            let music = PathBuf::from(xdg_music);
+            if music.is_dir() && !out.iter().any(|(_, p)| p == &music) {
+                out.push((format!("Музыка ({})", music.display()), music));
+            }
+        }
+        if let Ok(home) = std::env::var("HOME")
+            && !home.is_empty()
+        {
+            for sub in ["Music", "Музыка"] {
+                let music = PathBuf::from(&home).join(sub);
+                if music.is_dir() && !out.iter().any(|(_, p)| p == &music) {
+                    out.push((format!("Музыка ({})", music.display()), music));
+                }
+            }
         }
     }
     out
+}
+
+pub fn expand_user_path(raw: &str) -> PathBuf {
+    let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'');
+    #[cfg(not(windows))]
+    if let Some(rest) = trimmed.strip_prefix("~/")
+        && let Ok(home) = std::env::var("HOME")
+    {
+        return PathBuf::from(home).join(rest);
+    } else if trimmed == "~"
+        && let Ok(home) = std::env::var("HOME")
+    {
+        return PathBuf::from(home);
+    }
+    PathBuf::from(trimmed)
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

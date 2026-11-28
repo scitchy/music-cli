@@ -204,13 +204,13 @@ impl Drop for AudioEngine {
 
 fn open_output_with_fallback(
     device_name: Option<&str>,
-    mode: OutputMode,
+    _mode: OutputMode,
     cons: ringbuf::HeapCons<PcmBlock>,
     analysis_prod: ringbuf::HeapProd<(f32, f32)>,
     shared: Arc<OutputSharedState>,
 ) -> Result<(ActiveOutput, Option<String>), String> {
     #[cfg(windows)]
-    if mode == OutputMode::Exclusive {
+    if _mode == OutputMode::Exclusive {
         // Need fresh split if Exclusive fails, so we try Exclusive on a dedicated check first
         let rb_try = HeapRb::<PcmBlock>::new(96);
         let (_p_dummy, _c_dummy) = rb_try.split();
@@ -368,7 +368,12 @@ fn run_control_loop(
 
                     match opened {
                         Ok((new_out, warn_msg)) => {
-                            if matches!(new_out, ActiveOutput::Exclusive(_)) || warn_msg.is_none() {
+                            #[cfg(windows)]
+                            let use_new_prod =
+                                matches!(new_out, ActiveOutput::Exclusive(_)) || warn_msg.is_none();
+                            #[cfg(not(windows))]
+                            let use_new_prod = warn_msg.is_none();
+                            if use_new_prod {
                                 prod = new_prod;
                             }
                             output = new_out;

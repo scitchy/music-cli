@@ -89,7 +89,16 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
                     o.sample_rate as f32 / 1000.0
                 )
             })
-            .unwrap_or_else(|| "WASAPI".to_string());
+            .unwrap_or_else(|| {
+                #[cfg(windows)]
+                {
+                    "WASAPI".to_string()
+                }
+                #[cfg(not(windows))]
+                {
+                    "ALSA".to_string()
+                }
+            });
         let key = Style::default().fg(Color::Rgb(190, 198, 212));
         let dim = Style::default().fg(Color::Rgb(100, 108, 122));
         Line::from(vec![
@@ -145,7 +154,10 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect) {
         Line::from("  v / g / e         обложка (диск/3d/статика) · ascii/hd · eq/орбита"),
         Line::from("  1 / 2 / 3         локальные / youtube / радио"),
         Line::from("  d / b / i         скачать с youtube / ★ радио / установить yt-dlp"),
+        #[cfg(windows)]
         Line::from("  o                 настройки (выбор ЦАП / WASAPI Shared & Exclusive)"),
+        #[cfg(not(windows))]
+        Line::from("  o                 настройки (выбор ЦАП / ALSA & PipeWire)"),
         Line::from("  ? / esc           закрыть справку"),
         Line::from("  q                 выход"),
         Line::from(""),
@@ -162,14 +174,17 @@ fn draw_settings_overlay(frame: &mut Frame, app: &App, area: Rect) {
     let dim = Style::default().fg(Color::Rgb(110, 118, 132));
     let key = Style::default().fg(Color::White).add_modifier(Modifier::BOLD);
 
+    #[cfg(windows)]
     let mode_txt = match app.config.output_mode {
         crate::core::types::OutputMode::Shared => "WASAPI Shared (универсальный)",
         crate::core::types::OutputMode::Exclusive => "WASAPI Exclusive (прямой вывод на ЦАП)",
     };
+    #[cfg(not(windows))]
+    let mode_txt = "ALSA / PipeWire (системный вывод)";
     let yt_txt = if app.yt_dlp_available {
-        "yt-dlp.exe: найден"
+        "yt-dlp: найден"
     } else {
-        "yt-dlp.exe: не найден (нажми I для автоустановки)"
+        "yt-dlp: не найден (нажми I для автоустановки)"
     };
     let cookies_txt = match crate::core::stream::youtube::find_cookies_file() {
         Some(p) => format!("cookies.txt: найден ({})", p.display()),
@@ -226,10 +241,12 @@ fn draw_settings_overlay(frame: &mut Frame, app: &App, area: Rect) {
     }
 
     lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "  enter: устройство · c: сменить папку · m: shared/exclusive · i: yt-dlp · esc: закрыть",
-        dim,
-    )));
+    #[cfg(windows)]
+    let settings_hint =
+        "  enter: устройство · c: сменить папку · m: shared/exclusive · i: yt-dlp · esc: закрыть";
+    #[cfg(not(windows))]
+    let settings_hint = "  enter: устройство · c: сменить папку · i: yt-dlp · esc: закрыть";
+    lines.push(Line::from(Span::styled(settings_hint, dim)));
     lines.push(Line::from(Span::styled(&rule, dim)));
 
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), popup);

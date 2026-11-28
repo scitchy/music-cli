@@ -317,11 +317,11 @@ fn draw_youtube_list(frame: &mut Frame, app: &mut App, area: Rect) {
         let lines = vec![
             Line::from(""),
             Line::from(Span::styled(
-                "yt-dlp.exe не найден на этом ПК.",
+                "yt-dlp не найден на этом ПК.",
                 Style::default().fg(Color::Yellow),
             )),
             Line::from(Span::styled(
-                "Нажми I — плеер сам скачает официальный yt-dlp.exe с GitHub.",
+                "Нажми I — плеер сам скачает официальный yt-dlp с GitHub.",
                 Style::default().fg(Color::Rgb(150, 160, 178)),
             )),
         ];
