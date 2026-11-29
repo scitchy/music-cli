@@ -1,0 +1,51 @@
+name: Arch Linux package
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'packaging/arch/**'
+      - '.github/workflows/arch-package.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Install build dependencies
+        run: pacman -Syu --noconfirm --needed alsa-lib git pkgconf rust
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and test package as an unprivileged user
+        run: |
+          useradd --create-home builder
+          install -d -o builder -g builder /tmp/music-cli-arch
+          install -m 644 packaging/arch/PKGBUILD /tmp/music-cli-arch/PKGBUILD
+          runuser -u builder -- bash -c '
+            cd /tmp/music-cli-arch
+            makepkg --printsrcinfo > .SRCINFO
+            makepkg --noconfirm
+          '
+      - name: Verify package installation
+        run: |
+          pacman -U --noconfirm /tmp/music-cli-arch/*.pkg.tar.zst
+          test -x /usr/bin/music
+          test -f /usr/share/licenses/music-cli/LICENSE
+          ldd /usr/bin/music > /tmp/music-cli-linked-libraries
+          cat /tmp/music-cli-linked-libraries
+          if grep -F 'not found' /tmp/music-cli-linked-libraries; then
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: music-cli-arch-x86_64
+          path: |
+            /tmp/music-cli-arch/*.pkg.tar.zst
+            /tmp/music-cli-arch/.SRCINFO
+          include-hidden-files: true
+          if-no-files-found: error
