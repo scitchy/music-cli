@@ -28,7 +28,6 @@ jobs:
           install -m 644 packaging/arch/PKGBUILD /tmp/music-cli-arch/PKGBUILD
           runuser -u builder -- bash -c '
             cd /tmp/music-cli-arch
-            makepkg --printsrcinfo > .SRCINFO
             makepkg --noconfirm
           '
       - name: Verify package installation
@@ -44,8 +43,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: music-cli-arch-x86_64
-          path: |
-            /tmp/music-cli-arch/*.pkg.tar.zst
-            /tmp/music-cli-arch/.SRCINFO
-          include-hidden-files: true
+          path: /tmp/music-cli-arch/music-cli-*.pkg.tar.zst
           if-no-files-found: error
