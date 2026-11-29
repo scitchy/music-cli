@@ -10,7 +10,7 @@
 curl -fsSL https://raw.githubusercontent.com/noobsera13-hash/music-cli/main/install.sh | sh
 ```
 
-### Arch Linux (x86_64, pacman)
+### Arch Linux (x86_64, pacman) (починил многое https://github.com/Namilsk)
 
 Скачай пакет `music-cli-0.2.1-1-x86_64.pkg.tar.zst` и установи его через `pacman`. [Пакет из релиза v0.2.1](https://github.com/noobsera13-hash/music-cli/releases/download/v0.2.1/music-cli-0.2.1-1-x86_64.pkg.tar.zst)
 
