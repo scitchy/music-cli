@@ -7,8 +7,6 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-pub const DEFAULT_USER_MUSIC_DIR: &str = r"C:\Music";
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -177,16 +175,10 @@ pub fn suggested_music_folders() -> Vec<(String, PathBuf)> {
         out.push((format!("текущая папка ({})", cwd.display()), cwd));
     }
     #[cfg(windows)]
-    {
-        let preferred = PathBuf::from(DEFAULT_USER_MUSIC_DIR);
-        if preferred.is_dir() {
-            out.push((format!("{}", preferred.display()), preferred));
-        }
-        if let Ok(profile) = std::env::var("USERPROFILE") {
-            let music = PathBuf::from(profile).join("Music");
-            if music.is_dir() && !out.iter().any(|(_, p)| p == &music) {
-                out.push((format!("Музыка ({})", music.display()), music));
-            }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let music = PathBuf::from(profile).join("Music");
+        if music.is_dir() && !out.iter().any(|(_, p)| p == &music) {
+            out.push((format!("Музыка ({})", music.display()), music));
         }
     }
     #[cfg(not(windows))]

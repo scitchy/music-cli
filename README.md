@@ -12,10 +12,10 @@ curl -fsSL https://raw.githubusercontent.com/noobsera13-hash/music-cli/main/inst
 
 ### Arch Linux (x86_64, pacman)
 
-Скачай пакет `music-cli-0.2.0-1-x86_64.pkg.tar.zst` и установи его через `pacman`. [Пакет из релиза v0.2.0](https://github.com/noobsera13-hash/music-cli/releases/download/v0.2.0/music-cli-0.2.0-1-x86_64.pkg.tar.zst)
+Скачай пакет `music-cli-0.2.1-1-x86_64.pkg.tar.zst` и установи его через `pacman`. [Пакет из релиза v0.2.1](https://github.com/noobsera13-hash/music-cli/releases/download/v0.2.1/music-cli-0.2.1-1-x86_64.pkg.tar.zst)
 
 ```sh
-sudo pacman -U ./music-cli-0.2.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./music-cli-0.2.1-1-x86_64.pkg.tar.zst
 ```
 
 ### Windows (PowerShell)

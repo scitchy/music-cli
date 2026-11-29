@@ -474,17 +474,17 @@ mod tests {
     use super::*;
     use crate::core::library::{inspect_file, is_supported_audio};
     use std::collections::HashMap;
-    use std::path::Path;
 
     #[test]
     fn decode_and_seek_real_library_tracks() {
-        let root = Path::new(crate::config::DEFAULT_USER_MUSIC_DIR);
-        if !root.is_dir() {
+        let Some(root) = std::env::var_os("MUSIC_CLI_TEST_LIBRARY") else {
             return;
-        }
+        };
+        let root = std::path::PathBuf::from(root);
+        assert!(root.is_dir(), "Missing test library at {}", root.display());
         let cache = HashMap::new();
         let mut tested = 0usize;
-        let mut stack = vec![root.to_path_buf()];
+        let mut stack = vec![root];
         while let Some(dir) = stack.pop() {
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
@@ -522,5 +522,6 @@ mod tests {
                 }
             }
         }
+        assert!(tested > 0, "No supported tracks in MUSIC_CLI_TEST_LIBRARY");
     }
 }
