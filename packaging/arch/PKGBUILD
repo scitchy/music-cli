@@ -1,6 +1,6 @@
 # Based on Namilsk's contribution in music-cli pull request #1.
 pkgname=music-cli
-pkgver=0.2.0
+pkgver=0.2.1
 pkgrel=1
 pkgdesc='Hi-Res terminal audio player with visualizations, lyrics, and streaming'
 arch=('x86_64')
@@ -10,15 +10,9 @@ depends=('alsa-lib' 'gcc-libs' 'glibc')
 makedepends=('cargo' 'pkgconf')
 optdepends=('yt-dlp: YouTube Music streaming and track downloads')
 # ring compiles C code with GCC, while Rust links the result with LLD.
-options=('!lto')
-source=(
-  "$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
-  'LICENSE::https://raw.githubusercontent.com/noobsera13-hash/music-cli/7474e763cf7055fe0d377e71235529897ae8490f/LICENSE'
-)
-sha256sums=(
-  'af17e76a40e4d280c9604d671f8a9ff2b068e83c4ab3ef85b5f28e6637001a1f'
-  'b77295e91befe0ea72af5f6102a3b75eeb1976b717a31b0567fd6c6e312dcfea'
-)
+options=('!lto' '!debug')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('6b28d49fc935e96db671375b99bf39fa1b9e5c5bcb25574ab2befd65c138c8db')
 
 prepare() {
   cd "$srcdir/$pkgname-$pkgver"
@@ -39,5 +33,5 @@ package() {
   cd "$srcdir/$pkgname-$pkgver"
   install -Dm755 target/release/term-player "$pkgdir/usr/bin/music"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
-  install -Dm644 "$srcdir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
