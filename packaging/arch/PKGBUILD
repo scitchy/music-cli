@@ -1,6 +1,6 @@
 # Based on Namilsk's contribution in music-cli pull request #1.
 pkgname=music-cli
-pkgver=0.2.1
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='Hi-Res terminal audio player with visualizations, lyrics, and streaming'
 arch=('x86_64')
@@ -12,7 +12,7 @@ optdepends=('yt-dlp: YouTube Music streaming and track downloads')
 # ring compiles C code with GCC, while Rust links the result with LLD.
 options=('!lto' '!debug')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('6b28d49fc935e96db671375b99bf39fa1b9e5c5bcb25574ab2befd65c138c8db')
+sha256sums=('7b378a8aee8ed7c76fa2298b0cd93a2fa35e434187287a172b7762400963f893')
 
 prepare() {
   cd "$srcdir/$pkgname-$pkgver"
