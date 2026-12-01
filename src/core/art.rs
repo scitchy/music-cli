@@ -22,57 +22,201 @@ struct ShapeGlyph {
 
 const SHAPE_GLYPHS: &[ShapeGlyph] = &[
     // Dots & sparse accents
-    ShapeGlyph { ch: '.', w: [0.00, 0.00, 0.00, 0.00, 0.18, 0.18] },
-    ShapeGlyph { ch: ',', w: [0.00, 0.00, 0.00, 0.00, 0.12, 0.30] },
-    ShapeGlyph { ch: '`', w: [0.28, 0.04, 0.00, 0.00, 0.00, 0.00] },
-    ShapeGlyph { ch: '\'', w: [0.16, 0.24, 0.00, 0.00, 0.00, 0.00] },
-    ShapeGlyph { ch: '"', w: [0.34, 0.34, 0.00, 0.00, 0.00, 0.00] },
-    ShapeGlyph { ch: '^', w: [0.36, 0.36, 0.10, 0.10, 0.00, 0.00] },
-    ShapeGlyph { ch: '_', w: [0.00, 0.00, 0.00, 0.00, 0.48, 0.48] },
-    ShapeGlyph { ch: '-', w: [0.00, 0.00, 0.34, 0.34, 0.00, 0.00] },
-    ShapeGlyph { ch: '~', w: [0.08, 0.08, 0.36, 0.36, 0.04, 0.04] },
-    ShapeGlyph { ch: ':', w: [0.06, 0.06, 0.28, 0.28, 0.22, 0.22] },
-    ShapeGlyph { ch: ';', w: [0.04, 0.04, 0.26, 0.26, 0.24, 0.36] },
-    ShapeGlyph { ch: '=', w: [0.06, 0.06, 0.52, 0.52, 0.14, 0.14] },
+    ShapeGlyph {
+        ch: '.',
+        w: [0.00, 0.00, 0.00, 0.00, 0.18, 0.18],
+    },
+    ShapeGlyph {
+        ch: ',',
+        w: [0.00, 0.00, 0.00, 0.00, 0.12, 0.30],
+    },
+    ShapeGlyph {
+        ch: '`',
+        w: [0.28, 0.04, 0.00, 0.00, 0.00, 0.00],
+    },
+    ShapeGlyph {
+        ch: '\'',
+        w: [0.16, 0.24, 0.00, 0.00, 0.00, 0.00],
+    },
+    ShapeGlyph {
+        ch: '"',
+        w: [0.34, 0.34, 0.00, 0.00, 0.00, 0.00],
+    },
+    ShapeGlyph {
+        ch: '^',
+        w: [0.36, 0.36, 0.10, 0.10, 0.00, 0.00],
+    },
+    ShapeGlyph {
+        ch: '_',
+        w: [0.00, 0.00, 0.00, 0.00, 0.48, 0.48],
+    },
+    ShapeGlyph {
+        ch: '-',
+        w: [0.00, 0.00, 0.34, 0.34, 0.00, 0.00],
+    },
+    ShapeGlyph {
+        ch: '~',
+        w: [0.08, 0.08, 0.36, 0.36, 0.04, 0.04],
+    },
+    ShapeGlyph {
+        ch: ':',
+        w: [0.06, 0.06, 0.28, 0.28, 0.22, 0.22],
+    },
+    ShapeGlyph {
+        ch: ';',
+        w: [0.04, 0.04, 0.26, 0.26, 0.24, 0.36],
+    },
+    ShapeGlyph {
+        ch: '=',
+        w: [0.06, 0.06, 0.52, 0.52, 0.14, 0.14],
+    },
     // Diagonals & verticals
-    ShapeGlyph { ch: '/', w: [0.05, 0.58, 0.28, 0.34, 0.58, 0.05] },
-    ShapeGlyph { ch: '\\', w: [0.58, 0.05, 0.34, 0.28, 0.05, 0.58] },
-    ShapeGlyph { ch: '|', w: [0.28, 0.28, 0.42, 0.42, 0.28, 0.28] },
-    ShapeGlyph { ch: '!', w: [0.34, 0.34, 0.36, 0.36, 0.24, 0.24] },
-    ShapeGlyph { ch: '(', w: [0.12, 0.42, 0.46, 0.10, 0.12, 0.42] },
-    ShapeGlyph { ch: ')', w: [0.42, 0.12, 0.10, 0.46, 0.42, 0.12] },
-    ShapeGlyph { ch: '[', w: [0.58, 0.22, 0.56, 0.06, 0.58, 0.22] },
-    ShapeGlyph { ch: ']', w: [0.22, 0.58, 0.06, 0.56, 0.22, 0.58] },
-    ShapeGlyph { ch: '<', w: [0.08, 0.46, 0.52, 0.12, 0.08, 0.46] },
-    ShapeGlyph { ch: '>', w: [0.46, 0.08, 0.12, 0.52, 0.46, 0.08] },
+    ShapeGlyph {
+        ch: '/',
+        w: [0.05, 0.58, 0.28, 0.34, 0.58, 0.05],
+    },
+    ShapeGlyph {
+        ch: '\\',
+        w: [0.58, 0.05, 0.34, 0.28, 0.05, 0.58],
+    },
+    ShapeGlyph {
+        ch: '|',
+        w: [0.28, 0.28, 0.42, 0.42, 0.28, 0.28],
+    },
+    ShapeGlyph {
+        ch: '!',
+        w: [0.34, 0.34, 0.36, 0.36, 0.24, 0.24],
+    },
+    ShapeGlyph {
+        ch: '(',
+        w: [0.12, 0.42, 0.46, 0.10, 0.12, 0.42],
+    },
+    ShapeGlyph {
+        ch: ')',
+        w: [0.42, 0.12, 0.10, 0.46, 0.42, 0.12],
+    },
+    ShapeGlyph {
+        ch: '[',
+        w: [0.58, 0.22, 0.56, 0.06, 0.58, 0.22],
+    },
+    ShapeGlyph {
+        ch: ']',
+        w: [0.22, 0.58, 0.06, 0.56, 0.22, 0.58],
+    },
+    ShapeGlyph {
+        ch: '<',
+        w: [0.08, 0.46, 0.52, 0.12, 0.08, 0.46],
+    },
+    ShapeGlyph {
+        ch: '>',
+        w: [0.46, 0.08, 0.12, 0.52, 0.46, 0.08],
+    },
     // Asymmetric shapes (corners, halves, curves)
-    ShapeGlyph { ch: 'r', w: [0.06, 0.08, 0.58, 0.42, 0.48, 0.06] },
-    ShapeGlyph { ch: '7', w: [0.64, 0.68, 0.14, 0.52, 0.36, 0.14] },
-    ShapeGlyph { ch: 'L', w: [0.56, 0.04, 0.56, 0.06, 0.68, 0.58] },
-    ShapeGlyph { ch: 'J', w: [0.06, 0.56, 0.08, 0.56, 0.54, 0.64] },
-    ShapeGlyph { ch: 'T', w: [0.68, 0.68, 0.32, 0.32, 0.28, 0.28] },
-    ShapeGlyph { ch: 'Y', w: [0.62, 0.62, 0.44, 0.44, 0.26, 0.26] },
-    ShapeGlyph { ch: 'v', w: [0.06, 0.06, 0.54, 0.54, 0.38, 0.38] },
-    ShapeGlyph { ch: 'n', w: [0.06, 0.06, 0.62, 0.62, 0.52, 0.52] },
-    ShapeGlyph { ch: 'u', w: [0.04, 0.04, 0.52, 0.52, 0.64, 0.64] },
-    ShapeGlyph { ch: 'c', w: [0.06, 0.06, 0.62, 0.34, 0.58, 0.38] },
-    ShapeGlyph { ch: 'o', w: [0.08, 0.08, 0.62, 0.62, 0.60, 0.60] },
-    ShapeGlyph { ch: 'd', w: [0.08, 0.62, 0.58, 0.68, 0.62, 0.68] },
-    ShapeGlyph { ch: 'b', w: [0.62, 0.08, 0.68, 0.58, 0.68, 0.62] },
-    ShapeGlyph { ch: 'p', w: [0.10, 0.08, 0.68, 0.58, 0.66, 0.24] },
-    ShapeGlyph { ch: 'q', w: [0.08, 0.10, 0.58, 0.68, 0.24, 0.66] },
-    ShapeGlyph { ch: 'P', w: [0.76, 0.64, 0.74, 0.54, 0.58, 0.08] },
-    ShapeGlyph { ch: 'F', w: [0.76, 0.68, 0.72, 0.48, 0.56, 0.06] },
-    ShapeGlyph { ch: '+', w: [0.16, 0.16, 0.62, 0.62, 0.20, 0.20] },
-    ShapeGlyph { ch: '*', w: [0.56, 0.56, 0.58, 0.58, 0.14, 0.14] },
+    ShapeGlyph {
+        ch: 'r',
+        w: [0.06, 0.08, 0.58, 0.42, 0.48, 0.06],
+    },
+    ShapeGlyph {
+        ch: '7',
+        w: [0.64, 0.68, 0.14, 0.52, 0.36, 0.14],
+    },
+    ShapeGlyph {
+        ch: 'L',
+        w: [0.56, 0.04, 0.56, 0.06, 0.68, 0.58],
+    },
+    ShapeGlyph {
+        ch: 'J',
+        w: [0.06, 0.56, 0.08, 0.56, 0.54, 0.64],
+    },
+    ShapeGlyph {
+        ch: 'T',
+        w: [0.68, 0.68, 0.32, 0.32, 0.28, 0.28],
+    },
+    ShapeGlyph {
+        ch: 'Y',
+        w: [0.62, 0.62, 0.44, 0.44, 0.26, 0.26],
+    },
+    ShapeGlyph {
+        ch: 'v',
+        w: [0.06, 0.06, 0.54, 0.54, 0.38, 0.38],
+    },
+    ShapeGlyph {
+        ch: 'n',
+        w: [0.06, 0.06, 0.62, 0.62, 0.52, 0.52],
+    },
+    ShapeGlyph {
+        ch: 'u',
+        w: [0.04, 0.04, 0.52, 0.52, 0.64, 0.64],
+    },
+    ShapeGlyph {
+        ch: 'c',
+        w: [0.06, 0.06, 0.62, 0.34, 0.58, 0.38],
+    },
+    ShapeGlyph {
+        ch: 'o',
+        w: [0.08, 0.08, 0.62, 0.62, 0.60, 0.60],
+    },
+    ShapeGlyph {
+        ch: 'd',
+        w: [0.08, 0.62, 0.58, 0.68, 0.62, 0.68],
+    },
+    ShapeGlyph {
+        ch: 'b',
+        w: [0.62, 0.08, 0.68, 0.58, 0.68, 0.62],
+    },
+    ShapeGlyph {
+        ch: 'p',
+        w: [0.10, 0.08, 0.68, 0.58, 0.66, 0.24],
+    },
+    ShapeGlyph {
+        ch: 'q',
+        w: [0.08, 0.10, 0.58, 0.68, 0.24, 0.66],
+    },
+    ShapeGlyph {
+        ch: 'P',
+        w: [0.76, 0.64, 0.74, 0.54, 0.58, 0.08],
+    },
+    ShapeGlyph {
+        ch: 'F',
+        w: [0.76, 0.68, 0.72, 0.48, 0.56, 0.06],
+    },
+    ShapeGlyph {
+        ch: '+',
+        w: [0.16, 0.16, 0.62, 0.62, 0.20, 0.20],
+    },
+    ShapeGlyph {
+        ch: '*',
+        w: [0.56, 0.56, 0.58, 0.58, 0.14, 0.14],
+    },
     // High-density solids
-    ShapeGlyph { ch: 'X', w: [0.68, 0.68, 0.66, 0.66, 0.68, 0.68] },
-    ShapeGlyph { ch: 'H', w: [0.70, 0.70, 0.80, 0.80, 0.70, 0.70] },
-    ShapeGlyph { ch: '%', w: [0.78, 0.42, 0.56, 0.56, 0.42, 0.78] },
-    ShapeGlyph { ch: '#', w: [0.80, 0.80, 0.88, 0.88, 0.80, 0.80] },
-    ShapeGlyph { ch: 'M', w: [0.88, 0.88, 0.86, 0.86, 0.74, 0.74] },
-    ShapeGlyph { ch: 'W', w: [0.74, 0.74, 0.86, 0.86, 0.88, 0.88] },
-    ShapeGlyph { ch: '@', w: [0.92, 0.92, 0.98, 0.98, 0.92, 0.92] },
+    ShapeGlyph {
+        ch: 'X',
+        w: [0.68, 0.68, 0.66, 0.66, 0.68, 0.68],
+    },
+    ShapeGlyph {
+        ch: 'H',
+        w: [0.70, 0.70, 0.80, 0.80, 0.70, 0.70],
+    },
+    ShapeGlyph {
+        ch: '%',
+        w: [0.78, 0.42, 0.56, 0.56, 0.42, 0.78],
+    },
+    ShapeGlyph {
+        ch: '#',
+        w: [0.80, 0.80, 0.88, 0.88, 0.80, 0.80],
+    },
+    ShapeGlyph {
+        ch: 'M',
+        w: [0.88, 0.88, 0.86, 0.86, 0.74, 0.74],
+    },
+    ShapeGlyph {
+        ch: 'W',
+        w: [0.74, 0.74, 0.86, 0.86, 0.88, 0.88],
+    },
+    ShapeGlyph {
+        ch: '@',
+        w: [0.92, 0.92, 0.98, 0.98, 0.92, 0.92],
+    },
 ];
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -96,6 +240,12 @@ pub struct AsciiCell {
     pub bg: Option<Rgb>,
 }
 
+impl AsciiCell {
+    fn half_block(fg: Rgb, bg: Option<Rgb>) -> Self {
+        Self { ch: '▀', fg, bg }
+    }
+}
+
 impl Default for AsciiCell {
     fn default() -> Self {
         Self {
@@ -117,13 +267,31 @@ impl AsciiFrame {
     pub fn resize(&mut self, width: usize, height: usize) {
         self.width = width;
         self.height = height;
-        let len = width * height;
-        if self.cells.len() != len {
-            self.cells.resize(len, AsciiCell::default());
-        } else {
-            self.cells.fill(AsciiCell::default());
-        }
+        self.cells.clear();
+        self.cells.resize(width * height, AsciiCell::default());
     }
+}
+
+/// A terminal cell holds two vertical image pixels.
+pub fn thumbnail_raster(image: &DynamicImage, side: u32) -> image::RgbaImage {
+    image
+        .resize_to_fill(side, side, image::imageops::FilterType::Triangle)
+        .into_rgba8()
+}
+
+pub fn square_half_blocks(square: &image::RgbaImage) -> AsciiFrame {
+    let mut frame = AsciiFrame::default();
+    frame.resize(square.width() as usize, (square.height() / 2) as usize);
+    let rgb = |x, y| {
+        let [r, g, b, _] = square.get_pixel(x, y).0;
+        Rgb::new(r, g, b)
+    };
+    for (index, cell) in frame.cells.iter_mut().enumerate() {
+        let x = (index % frame.width) as u32;
+        let y = (index / frame.width) as u32 * 2;
+        *cell = AsciiCell::half_block(rgb(x, y), Some(rgb(x, y + 1)));
+    }
+    frame
 }
 
 #[derive(Debug, Clone)]
@@ -214,6 +382,32 @@ impl CoverTexture {
     }
 
     #[inline]
+    pub fn raster(&self, width: u32, height: u32, mode: CoverMode, angle: f32) -> image::RgbaImage {
+        let w = width as f32 * 0.5;
+        let h = height as f32 * 0.5;
+        let projection = if mode == CoverMode::Spin3D {
+            spin_projection_extent()
+        } else {
+            1.0
+        };
+        let scale = w.min(h) * 0.95 / projection;
+        image::RgbaImage::from_fn(width, height, |x, y| {
+            let (color, coverage) = sample_mode(
+                self,
+                (x as f32 + 0.5 - w) / scale,
+                (h - y as f32 - 0.5) / scale,
+                angle,
+                mode,
+            );
+            let alpha = (coverage * 255.0).round() as u8;
+            if alpha == 0 {
+                return image::Rgba([0, 0, 0, 0]);
+            }
+            let rgb = linear_to_rgb(color);
+            image::Rgba([rgb.r, rgb.g, rgb.b, alpha])
+        })
+    }
+
     pub fn sample_uv(&self, u: f32, v: f32) -> [f32; 3] {
         let s = self.size as f32;
         let fx = (u.clamp(0.0, 0.9999) * (s - 1.0)).clamp(0.0, s - 1.001);
@@ -289,7 +483,10 @@ fn load_cover_for_source(track_id: TrackId, source: &TrackSource) -> CoverTextur
                 return CoverTexture::from_image(track_id, &img);
             }
         }
-        TrackSource::HttpVod { cover_url: None, .. } | TrackSource::LiveStream { .. } => {}
+        TrackSource::HttpVod {
+            cover_url: None, ..
+        }
+        | TrackSource::LiveStream { .. } => {}
     }
     CoverTexture::procedural(track_id)
 }
@@ -303,7 +500,11 @@ fn load_http_picture(url: &str) -> Option<DynamicImage> {
     let mut resp = agent.get(url).call().ok()?;
     let mut bytes = Vec::new();
     use std::io::Read;
-    resp.body_mut().as_reader().take(4 * 1024 * 1024).read_to_end(&mut bytes).ok()?;
+    resp.body_mut()
+        .as_reader()
+        .take(4 * 1024 * 1024)
+        .read_to_end(&mut bytes)
+        .ok()?;
     image::load_from_memory(&bytes).ok()
 }
 
@@ -352,6 +553,7 @@ fn load_folder_picture(audio_path: &Path) -> Option<DynamicImage> {
 
 pub struct CoverRenderer {
     pub texture: Arc<CoverTexture>,
+    pub revision: u64,
     pub angle: f32,
     pub angular_vel: f32,
     pub transition_t: f32,
@@ -363,6 +565,7 @@ impl CoverRenderer {
     pub fn new() -> Self {
         Self {
             texture: Arc::new(CoverTexture::procedural(42)),
+            revision: 0,
             angle: 0.0,
             angular_vel: 0.0,
             transition_t: 1.0,
@@ -374,6 +577,7 @@ impl CoverRenderer {
     pub fn set_texture(&mut self, tex: Arc<CoverTexture>, animate_particles: bool) {
         self.transition_seed = tex.track_id.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA5A5;
         self.texture = tex;
+        self.revision += 1;
         self.transition_t = if animate_particles { 0.0 } else { 1.0 };
     }
 
@@ -413,7 +617,8 @@ impl CoverRenderer {
         orbit_bands: Option<&[f32; NUM_BANDS]>,
     ) {
         self.frame.resize(width, height);
-        if width < 6 || height < 4 {
+        if width < 2 || height < 2 || (palette == GlyphPalette::Ascii && (width < 6 || height < 4))
+        {
             return;
         }
 
@@ -421,10 +626,14 @@ impl CoverRenderer {
         let cx = width as f32 * 0.5;
         let cy = height as f32 * 0.5;
         let margin = if orbit_bands.is_some() { 0.64 } else { 0.95 };
-        let scale = ((height as f32 * 0.5).min(width as f32 * 0.5 * aspect) * margin).max(2.0);
+        let projection = match mode {
+            CoverMode::Spin3D => spin_projection_extent(),
+            CoverMode::StaticGlow | CoverMode::Disc => 1.0,
+        };
+        let scale = (height as f32 * 0.5).min(width as f32 * 0.5 * aspect) * margin / projection;
 
         match palette {
-            GlyphPalette::HalfBlock => {
+            GlyphPalette::HalfBlock | GlyphPalette::Pixel => {
                 self.render_half_block(width, height, cx, cy, scale, aspect, mode);
             }
             GlyphPalette::Ascii => {
@@ -438,8 +647,8 @@ impl CoverRenderer {
         }
 
         // Circular Orbit equalizer rays around the cover
-        if let Some(bands) = orbit_bands {
-            self.overlay_orbit_rays(width, height, cx, cy, scale, aspect, mode, bands);
+        if let Some(bands) = orbit_bands.filter(|_| mode == CoverMode::Disc) {
+            self.overlay_orbit_rays(width, height, cx, cy, scale, aspect, bands);
         }
     }
 
@@ -555,8 +764,7 @@ impl CoverRenderer {
                     continue;
                 }
                 let scatter_ang = ((h >> 8) & 0xFFFF) as f32 / 65535.0 * TAU;
-                let scatter_rad =
-                    (0.28 + ((h >> 24) & 0xFF) as f32 / 255.0 * 0.85) * (1.0 - eased);
+                let scatter_rad = (0.28 + ((h >> 24) & 0xFF) as f32 / 255.0 * 0.85) * (1.0 - eased);
                 let dc = (col as f32 + scatter_ang.cos() * scatter_rad * (width as f32 * 0.22))
                     .round() as isize;
                 let dr = (row as f32 + scatter_ang.sin() * scatter_rad * (height as f32 * 0.22))
@@ -597,13 +805,9 @@ impl CoverRenderer {
         cy: f32,
         scale: f32,
         aspect: f32,
-        mode: CoverMode,
         bands: &[f32; NUM_BANDS],
     ) {
-        let inner_r = match mode {
-            CoverMode::Disc => 1.08f32,
-            CoverMode::Spin3D | CoverMode::StaticGlow => 1.24f32,
-        };
+        let inner_r = 1.08f32;
         let max_ray = 0.56f32;
         let c1 = self.texture.accent;
         let c2 = self.texture.accent_secondary;
@@ -693,7 +897,7 @@ impl CoverRenderer {
                 } else {
                     None
                 };
-                self.frame.cells[idx] = AsciiCell { ch: '▀', fg, bg };
+                self.frame.cells[idx] = AsciiCell::half_block(fg, bg);
             }
         }
     }
@@ -763,10 +967,20 @@ fn sample_disc(tex: &CoverTexture, x: f32, y: f32, angle: f32) -> ([f32; 3], f32
     (col, 1.0)
 }
 
+const SPIN_CAMERA_Z: f32 = 3.35;
+const SPIN_HALF_FACE: f32 = 0.94;
+const SPIN_HALF_DEPTH: f32 = 0.065;
+
+// Bound the perspective projection for every rotation angle, including the case's depth.
+fn spin_projection_extent() -> f32 {
+    let radius = SPIN_HALF_FACE.hypot(SPIN_HALF_DEPTH);
+    radius * SPIN_CAMERA_Z / (SPIN_CAMERA_Z - radius)
+}
+
 fn sample_spin_3d(tex: &CoverTexture, x: f32, y: f32, angle: f32) -> ([f32; 3], f32) {
-    let cam_z = 3.35f32;
-    let half_xy = 0.94f32;
-    let half_z = 0.065f32;
+    let cam_z = SPIN_CAMERA_Z;
+    let half_xy = SPIN_HALF_FACE;
+    let half_z = SPIN_HALF_DEPTH;
 
     let mut dx = x;
     let dy = y;
@@ -986,6 +1200,20 @@ fn cell_hash(x: u32, y: u32, seed: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn animated_cover_rasters_have_transparent_corners() {
+        let texture = CoverTexture::procedural(7);
+        for mode in [CoverMode::Disc, CoverMode::Spin3D] {
+            for angle in [0.0, std::f32::consts::FRAC_PI_4] {
+                let raster = texture.raster(96, 72, mode, angle);
+                for (x, y) in [(0, 0), (95, 0), (0, 71), (95, 71)] {
+                    assert_eq!(raster.get_pixel(x, y).0, [0; 4], "{mode:?} at {angle}");
+                }
+                assert_eq!(raster.get_pixel(48, 24).0[3], 255, "{mode:?} at {angle}");
+            }
+        }
+    }
 
     #[test]
     fn renders_all_modes_and_angles_without_panic() {

@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+use crate::core::queue::QueueTransition;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -6,7 +7,7 @@ use std::time::Duration;
 pub type TrackId = u64;
 pub type RequestId = u64;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrackSource {
     Local(PathBuf),
     HttpVod {
@@ -22,6 +23,27 @@ pub enum TrackSource {
     },
 }
 
+impl std::fmt::Debug for TrackSource {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Local(path) => formatter.debug_tuple("Local").field(path).finish(),
+            Self::HttpVod { ext, .. } => formatter
+                .debug_struct("HttpVod")
+                .field("ext", ext)
+                .finish_non_exhaustive(),
+            Self::LiveStream {
+                station_name,
+                station_uuid,
+                ..
+            } => formatter
+                .debug_struct("LiveStream")
+                .field("station_name", station_name)
+                .field("station_uuid", station_uuid)
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct YtTrackItem {
     pub id: String,
@@ -32,7 +54,7 @@ pub struct YtTrackItem {
     pub thumbnail: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RadioStation {
     pub uuid: String,
     pub name: String,
@@ -51,6 +73,8 @@ pub struct TrackMeta {
     pub title: String,
     pub artist: String,
     pub album: String,
+    #[serde(default)]
+    pub album_artist: Option<String>,
     pub track_number: Option<u32>,
     pub disc_number: Option<u32>,
     pub duration_ms: Option<u64>,
@@ -169,11 +193,12 @@ pub enum AudioCommand {
     Open {
         playable: Playable,
         autoplay: bool,
+        resume_ms: Option<u64>,
         request_id: RequestId,
     },
     PrimeNext {
         playable: Option<Playable>,
-        queue_revision: u64,
+        transition: Option<QueueTransition>,
     },
     SetPaused(bool),
     Seek {
@@ -182,6 +207,7 @@ pub enum AudioCommand {
     },
     SetVolume(f32), // 0.0..=1.0
     SetDevice {
+        request_id: RequestId,
         device_name: Option<String>,
         mode: OutputMode,
     },
@@ -189,7 +215,8 @@ pub enum AudioCommand {
     Shutdown,
 }
 
-#[derive(Debug, Clone)]
+pub type AnalysisConsumer = ringbuf::HeapCons<(f32, f32)>;
+
 pub enum AudioEvent {
     Opened {
         track_id: TrackId,
@@ -204,6 +231,7 @@ pub enum AudioEvent {
         actual_ms: u64,
     },
     TrackChanged {
+        transition: QueueTransition,
         track_id: TrackId,
         source_format: SourceFormatInfo,
         capabilities: SourceCapabilities,
@@ -214,9 +242,25 @@ pub enum AudioEvent {
     },
     Ended {
         track_id: TrackId,
-        generation: u64,
+        request_id: RequestId,
     },
-    DeviceChanged(OutputFormatInfo),
+    SourceExpired {
+        request_id: RequestId,
+        track_id: TrackId,
+        position_ms: u64,
+        autoplay: bool,
+    },
+    DeviceConfirmed {
+        request_id: RequestId,
+        format: OutputFormatInfo,
+        analysis: AnalysisConsumer,
+    },
+    DeviceFailed {
+        request_id: RequestId,
+        active: Option<OutputFormatInfo>,
+        analysis: Option<AnalysisConsumer>,
+        message: String,
+    },
     Error {
         message: String,
         recoverable: bool,
@@ -303,6 +347,22 @@ pub enum RepeatMode {
     One,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum IconSet {
+    #[default]
+    Unicode,
+    Ascii,
+}
+
+impl IconSet {
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Unicode => Self::Ascii,
+            Self::Ascii => Self::Unicode,
+        }
+    }
+}
+
 impl RepeatMode {
     pub fn next(self) -> Self {
         match self {
@@ -360,20 +420,31 @@ pub enum GlyphPalette {
     #[default]
     Ascii,
     HalfBlock,
+    Pixel,
 }
 
 impl GlyphPalette {
     pub fn next(self) -> Self {
         match self {
             Self::Ascii => Self::HalfBlock,
-            Self::HalfBlock => Self::Ascii,
+            Self::HalfBlock => Self::Pixel,
+            Self::Pixel => Self::Ascii,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Ascii => "ascii",
-            Self::HalfBlock => "hd",
+            Self::HalfBlock => "pixel",
+            Self::Pixel => "hd",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Ascii => "ASCII",
+            Self::HalfBlock => "Pixel",
+            Self::Pixel => "HD",
         }
     }
 }
@@ -382,59 +453,78 @@ impl GlyphPalette {
 pub enum VisualizerMode {
     #[default]
     Bars,
-    Orbit,
+    #[serde(alias = "Orbit")]
+    Perimeter,
     Off,
 }
 
 impl VisualizerMode {
     pub fn next(self) -> Self {
         match self {
-            Self::Bars => Self::Orbit,
-            Self::Orbit => Self::Off,
-            Self::Off => Self::Bars,
+            Self::Perimeter => Self::Bars,
+            Self::Bars => Self::Off,
+            Self::Off => Self::Perimeter,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Bars => "eq",
-            Self::Orbit => "орбита",
-            Self::Off => "выкл",
+            Self::Bars => "Столбики",
+            Self::Perimeter => "Вокруг обложки",
+            Self::Off => "Выкл",
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum ViewMode {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlayerView {
     #[default]
     Split,
-    Zen,
+    CoverLyrics,
+    SideLyrics,
+    CoverOnly,
+}
+
+impl PlayerView {
+    pub fn is_centered_zen(self) -> bool {
+        matches!(self, Self::CoverLyrics | Self::CoverOnly)
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Split => Self::CoverLyrics,
+            Self::CoverLyrics => Self::SideLyrics,
+            Self::SideLyrics => Self::CoverOnly,
+            Self::CoverOnly => Self::Split,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Split => "Плеер и список",
+            Self::CoverLyrics => "Обложка + караоке",
+            Self::SideLyrics => "Обложка | текст",
+            Self::CoverOnly => "Чистая обложка",
+        }
+    }
+
+    pub fn zen_layout(self) -> Option<ZenLayout> {
+        match self {
+            Self::Split => None,
+            Self::CoverLyrics => Some(ZenLayout::CoverLyrics),
+            Self::SideLyrics => Some(ZenLayout::SideLyrics),
+            Self::CoverOnly => Some(ZenLayout::CoverOnly),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ZenLayout {
     #[default]
     CoverLyrics,
-    Towers,
     SideLyrics,
-}
-
-impl ZenLayout {
-    pub fn next(self) -> Self {
-        match self {
-            Self::CoverLyrics => Self::Towers,
-            Self::Towers => Self::SideLyrics,
-            Self::SideLyrics => Self::CoverLyrics,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::CoverLyrics => "обложка+текст",
-            Self::Towers => "башни",
-            Self::SideLyrics => "обложка|текст",
-        }
-    }
+    CoverOnly,
+    Towers, // Legacy config value, normalized when AppConfig is deserialized.
 }
 
 pub fn format_time_ms(ms: u64) -> String {

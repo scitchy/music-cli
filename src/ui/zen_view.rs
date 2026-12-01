@@ -1,106 +1,54 @@
 use crate::app::App;
 use crate::core::lyrics::{LyricLine, LyricsState};
-use crate::core::types::{TransportState, VisualizerMode, ZenLayout, format_time_ms};
-use crate::ui::art_widget::{AsciiFrameWidget, FullscreenTowersWidget};
+use crate::core::types::{
+    CoverMode, GlyphPalette, PlayerView, TransportState, VisualizerMode, format_time_ms,
+};
+use crate::ui::cover_pane;
+use crate::ui::hitboxes::HitAction;
+use crate::ui::icons::{ControlIcons, cells, fit_cells};
+use crate::ui::player_pane::{aux_controls_width, draw_aux_controls};
+use crate::ui::terminal_graphics::{PlacementRequest, RasterSource, Surface};
+use image::{Rgba, RgbaImage};
 use ratatui::Frame;
+use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
+use std::sync::{Arc, OnceLock};
+
+const HAND_LEFT: &[u8] = include_bytes!("../../assets/hand_left.png");
+const HAND_RIGHT: &[u8] = include_bytes!("../../assets/hand_right.png");
+static LEFT_IMAGE: OnceLock<Arc<RgbaImage>> = OnceLock::new();
+static RIGHT_IMAGE: OnceLock<Arc<RgbaImage>> = OnceLock::new();
 
 pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
+    let buttons = cover_pane::mode_buttons(app, format!("Tab:{}", app.view_mode.label()));
+    let modes_height = cover_pane::mode_bar_height(&buttons, area.width);
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1), // Zen mode bar: l:обложка+текст · v:диск · g:ascii · e:выкл
-            Constraint::Min(8),    // Main Zen body
-            Constraint::Length(1), // Spacer
-            Constraint::Length(1), // Compact now-playing + clickable progress bar
+            Constraint::Length(modes_height), // Zen mode bar
+            Constraint::Min(8),               // Main Zen body
+            Constraint::Length(1),            // Spacer
+            Constraint::Length(1),            // Compact now-playing + clickable progress bar
         ])
         .split(area);
 
-    draw_zen_top_bar(frame, app, chunks[0]);
+    cover_pane::draw_mode_bar(frame, app, chunks[0], &buttons);
 
-    match app.config.zen_layout {
-        ZenLayout::CoverLyrics => draw_cover_and_lyrics(frame, app, chunks[1]),
-        ZenLayout::Towers => draw_towers_with_cover_and_lyrics(frame, app, chunks[1]),
-        ZenLayout::SideLyrics => draw_side_lyrics(frame, app, chunks[1]),
+    match app.view_mode {
+        PlayerView::CoverLyrics => draw_cover_and_lyrics(frame, app, chunks[1]),
+        PlayerView::SideLyrics => draw_side_lyrics(frame, app, chunks[1]),
+        PlayerView::CoverOnly => draw_centered_cover(frame, app, chunks[1]),
+        PlayerView::Split => return,
     }
 
     draw_zen_transport(frame, app, chunks[3]);
 }
 
-fn draw_zen_top_bar(frame: &mut Frame, app: &mut App, area: Rect) {
-    let lay_txt = format!("l:{}", app.config.zen_layout.label());
-    let cov_txt = format!("v:{}", app.config.cover_mode.label());
-    let gly_txt = format!("g:{}", app.config.glyph_palette.label());
-    let viz_txt = format!("e:{}", app.config.visualizer_mode.label());
-
-    let w0 = lay_txt.chars().count() as u16 + 2;
-    let w1 = cov_txt.chars().count() as u16 + 2;
-    let w2 = gly_txt.chars().count() as u16 + 2;
-    let w3 = viz_txt.chars().count() as u16 + 2;
-    let total = w0 + 1 + w1 + 1 + w2 + 1 + w3;
-    let pad = area.width.saturating_sub(total) / 2;
-
-    let row = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Length(pad),
-            Constraint::Length(w0),
-            Constraint::Length(1),
-            Constraint::Length(w1),
-            Constraint::Length(1),
-            Constraint::Length(w2),
-            Constraint::Length(1),
-            Constraint::Length(w3),
-            Constraint::Min(0),
-        ])
-        .split(area);
-
-    app.hitboxes.btn_zen_layout = row[1];
-    app.hitboxes.btn_cover_mode = row[3];
-    app.hitboxes.btn_glyph_mode = row[5];
-    app.hitboxes.btn_viz_mode = row[7];
-
-    let style = Style::default().fg(Color::Rgb(105, 114, 132));
-    let sep = Style::default().fg(Color::Rgb(55, 62, 74));
-
-    frame.render_widget(
-        Paragraph::new(lay_txt)
-            .style(style)
-            .alignment(Alignment::Center),
-        row[1],
-    );
-    frame.render_widget(Paragraph::new("·").style(sep), row[2]);
-    frame.render_widget(
-        Paragraph::new(cov_txt)
-            .style(style)
-            .alignment(Alignment::Center),
-        row[3],
-    );
-    frame.render_widget(Paragraph::new("·").style(sep), row[4]);
-    frame.render_widget(
-        Paragraph::new(gly_txt)
-            .style(style)
-            .alignment(Alignment::Center),
-        row[5],
-    );
-    frame.render_widget(Paragraph::new("·").style(sep), row[6]);
-    frame.render_widget(
-        Paragraph::new(viz_txt)
-            .style(style)
-            .alignment(Alignment::Center),
-        row[7],
-    );
-}
-
 fn draw_cover_and_lyrics(frame: &mut Frame, app: &mut App, area: Rect) {
-    let lyric_h = if area.height >= 24 {
-        5
-    } else {
-        3
-    };
+    let lyric_h = if area.height >= 24 { 5 } else { 3 };
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -110,44 +58,263 @@ fn draw_cover_and_lyrics(frame: &mut Frame, app: &mut App, area: Rect) {
         ])
         .split(area);
 
-    render_cover_into(frame, app, chunks[0]);
+    draw_centered_cover(frame, app, chunks[0]);
     draw_karaoke_block(frame, app, chunks[2], lyric_h as usize);
 }
 
-/// Towers mode: large cover at top-center, lyrics directly below it, and jumping EQ towers at the bottom.
-fn draw_towers_with_cover_and_lyrics(frame: &mut Frame, app: &mut App, area: Rect) {
-    let lyric_h: u16 = if area.height >= 26 { 3 } else { 1 };
-    let towers_h: u16 = (area.height / 3).clamp(5, 14);
+fn draw_centered_cover(frame: &mut Frame, app: &mut App, area: Rect) {
+    let mut layout = cover_pane::layout_for(app, area);
+    if !app.zen_hands || !app.view_mode.is_centered_zen() || layout.cover.is_empty() {
+        cover_pane::draw_layout(frame, app, layout);
+        return;
+    }
 
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(6),          // Cover art centered above
-            Constraint::Length(1),       // Spacer
-            Constraint::Length(lyric_h), // Lyrics directly under cover
-            Constraint::Length(1),       // Spacer
-            Constraint::Length(towers_h), // Jumping EQ towers across full width
-        ])
-        .split(area);
-
-    render_cover_into(frame, app, chunks[0]);
-    draw_karaoke_block(frame, app, chunks[2], lyric_h as usize);
-
-    let (c1, c2) = app.cover.accent_rgb();
-    let padded = Rect {
-        x: chunks[4].x + 2,
-        y: chunks[4].y,
-        width: chunks[4].width.saturating_sub(4),
-        height: chunks[4].height,
+    let native = app.graphics.enabled();
+    let (cell_w, cell_h) = if native {
+        app.graphics.caps().cell_size().unwrap_or((1, 2))
+    } else {
+        (1, 2)
     };
-    frame.render_widget(
-        FullscreenTowersWidget {
-            analysis: app.analyzer.frame(),
-            accent1: c1,
-            accent2: c2,
-        },
-        padded,
-    );
+    let aspect = f32::from(cell_w) / f32::from(cell_h);
+    let padding = layout.side_padding() + 2;
+    let mut cover = layout.cover;
+    if layout.perimeter.is_none() {
+        // The cover is already square inside a full-width canvas. Keep only the
+        // center of that canvas so the native raster can't cover the hands.
+        // Leave extra space in the canvas for the text-mode Disc's orbit rays.
+        let width = ((f32::from(cover.height) / aspect).ceil() as u16)
+            .saturating_add(
+                if !native
+                    && app.config.cover_mode == CoverMode::Disc
+                    && app.config.visualizer_mode == VisualizerMode::Perimeter
+                {
+                    (f32::from(cover.height) * 0.06 / aspect).ceil() as u16
+                } else {
+                    0
+                },
+            )
+            .min(cover.width);
+        cover.x += (cover.width - width) / 2;
+        cover.width = width;
+    }
+    let left = cover
+        .left()
+        .saturating_sub(area.left())
+        .saturating_sub(padding);
+    let right = area
+        .right()
+        .saturating_sub(cover.right())
+        .saturating_sub(padding);
+    if left.min(right) < 8 {
+        cover_pane::draw_layout(frame, app, layout);
+        return;
+    }
+    layout.cover = cover;
+    cover_pane::draw_layout(frame, app, layout);
+    if app.has_modal() {
+        return;
+    }
+
+    for (surface, slot, bytes, available, texture_key) in [
+        (Surface::HandLeft, &LEFT_IMAGE, HAND_LEFT, left, 1),
+        (Surface::HandRight, &RIGHT_IMAGE, HAND_RIGHT, right, 2),
+    ] {
+        let image = slot.get_or_init(|| {
+            Arc::new(
+                image::load_from_memory(bytes)
+                    .expect("embedded Zen hand PNG")
+                    .into_rgba8(),
+            )
+        });
+        let rows_per_column = aspect * image.height() as f32 / image.width() as f32;
+        let width = available.min((f32::from(cover.height) / rows_per_column).floor() as u16);
+        if width < 8 {
+            continue;
+        }
+        let height = (f32::from(width) * rows_per_column).round().max(1.0) as u16;
+        let x = if surface == Surface::HandLeft {
+            area.x
+        } else {
+            area.right() - width
+        };
+        let rect = Rect::new(x, cover.y + (cover.height - height) / 2, width, height);
+        let ready = native
+            && app.graphics.request(PlacementRequest {
+                surface,
+                rect,
+                mode: CoverMode::StaticGlow,
+                angle: 0.0,
+                texture_key,
+                source: RasterSource::Thumbnail(Arc::clone(image)),
+            });
+        if !ready {
+            draw_hand(
+                frame.buffer_mut(),
+                rect,
+                image,
+                app.config.glyph_palette == GlyphPalette::Ascii,
+            );
+        }
+    }
+}
+
+fn draw_hand(buffer: &mut Buffer, rect: Rect, image: &RgbaImage, ascii: bool) {
+    let rows = u32::from(rect.height) * 2;
+    let columns = u32::from(rect.width);
+    let sample = |x: u16, row: u32| {
+        *image.get_pixel(
+            (2 * u32::from(x) + 1) * image.width() / (2 * columns),
+            (2 * row + 1) * image.height() / (2 * rows),
+        )
+    };
+    let color = |Rgba([r, g, b, _])| Color::Rgb(r, g, b);
+    for y in 0..rect.height {
+        for x in 0..rect.width {
+            let top = sample(x, u32::from(y) * 2);
+            let bottom = sample(x, u32::from(y) * 2 + 1);
+            let top_visible = top[3] >= 32;
+            let bottom_visible = bottom[3] >= 32;
+            if !top_visible && !bottom_visible {
+                continue;
+            }
+            let cell = &mut buffer[(rect.x + x, rect.y + y)];
+            if ascii {
+                let pixel = if top[3] >= bottom[3] { top } else { bottom };
+                let [r, g, b, _] = pixel.0.map(u32::from);
+                let shades = b".:-=+*#%@";
+                let shade = (r * 54 + g * 183 + b * 19) as usize * (shades.len() - 1) / (255 * 256);
+                cell.set_char(char::from(shades[shade]))
+                    .set_fg(color(pixel));
+            } else if top_visible {
+                cell.set_char('▀').set_fg(color(top));
+                if bottom_visible {
+                    cell.set_bg(color(bottom));
+                }
+            } else {
+                cell.set_char('▄').set_fg(color(bottom));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod hands_tests {
+    use super::*;
+    use crate::config::AppConfig;
+    use crate::ui::input::handle_event;
+    use crossterm::event::{
+        Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
+    use ratatui::{Terminal, backend::TestBackend};
+
+    fn press(app: &mut App, ch: char) {
+        handle_event(
+            app,
+            Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+
+    fn draw(terminal: &mut Terminal<TestBackend>, app: &mut App) -> Buffer {
+        terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    #[test]
+    fn hands_button_and_both_keyboard_layouts_work_only_in_centered_zen() {
+        let (mut app, _, _) = App::for_test(AppConfig::default());
+        let mut terminal = Terminal::new(TestBackend::new(120, 32)).unwrap();
+        app.config.cover_mode = CoverMode::StaticGlow;
+        app.config.visualizer_mode = VisualizerMode::Off;
+        for palette in [
+            GlyphPalette::Ascii,
+            GlyphPalette::HalfBlock,
+            GlyphPalette::Pixel,
+        ] {
+            app.config.glyph_palette = palette;
+            for view in [PlayerView::CoverLyrics, PlayerView::CoverOnly] {
+                app.view_mode = view;
+                let off = draw(&mut terminal, &mut app);
+                let button = app
+                    .hitboxes
+                    .target(&HitAction::ToggleZenHands)
+                    .unwrap()
+                    .rect;
+                let label: String = (button.left()..button.right())
+                    .map(|x| off[(x, button.y)].symbol())
+                    .collect();
+                assert_eq!(label, "h:руки");
+                handle_event(
+                    &mut app,
+                    Event::Mouse(MouseEvent {
+                        kind: MouseEventKind::Down(MouseButton::Left),
+                        column: button.x,
+                        row: button.y,
+                        modifiers: KeyModifiers::NONE,
+                    }),
+                );
+                assert!(app.zen_hands && app.config.zen_hands);
+                let on = draw(&mut terminal, &mut app);
+                assert_ne!(on[(button.x, button.y)].fg, off[(button.x, button.y)].fg);
+                let side_drawn = |buffer: &Buffer, columns: std::ops::Range<u16>| {
+                    columns
+                        .into_iter()
+                        .any(|x| (4..22).any(|y| buffer[(x, y)].symbol() != " "))
+                };
+                for columns in [0..20, 100..120] {
+                    assert!(!side_drawn(&off, columns.clone()));
+                    assert!(side_drawn(&on, columns));
+                }
+
+                app.show_help = true;
+                press(&mut app, 'h');
+                let modal = draw(&mut terminal, &mut app);
+                assert!(app.zen_hands);
+                assert!(app.hitboxes.target(&HitAction::ToggleZenHands).is_none());
+                assert!(!side_drawn(&modal, 0..20));
+                assert!(!side_drawn(&modal, 100..120));
+                app.show_help = false;
+                for key in ['h', 'р', 'H', 'Р'] {
+                    let old = app.zen_hands;
+                    press(&mut app, key);
+                    assert_eq!(app.zen_hands, !old, "{view:?} {key}");
+                }
+                press(&mut app, 'h');
+                assert!(!app.zen_hands && !app.config.zen_hands);
+                assert_eq!(draw(&mut terminal, &mut app), off);
+            }
+        }
+
+        app.view_mode = PlayerView::CoverOnly;
+        press(&mut app, 'h');
+        for view in [PlayerView::Split, PlayerView::SideLyrics] {
+            app.view_mode = view;
+            let on = draw(&mut terminal, &mut app);
+            assert!(app.hitboxes.target(&HitAction::ToggleZenHands).is_none());
+            for key in ['h', 'р', 'H', 'Р'] {
+                press(&mut app, key);
+                assert!(app.zen_hands);
+            }
+            app.zen_hands = false;
+            assert_eq!(draw(&mut terminal, &mut app), on);
+            app.zen_hands = true;
+        }
+    }
+
+    #[test]
+    fn narrow_zen_with_hands_enabled_keeps_the_cover_layout() {
+        let (mut app, _, _) = App::for_test(AppConfig::default());
+        app.view_mode = PlayerView::CoverOnly;
+        app.config.visualizer_mode = VisualizerMode::Off;
+        let mut terminal = Terminal::new(TestBackend::new(46, 28)).unwrap();
+        let unadorned = draw(&mut terminal, &mut app);
+        app.toggle_zen_hands();
+        let with_hands = draw(&mut terminal, &mut app);
+        for y in 4..23 {
+            for x in 0..46 {
+                assert_eq!(with_hands[(x, y)], unadorned[(x, y)]);
+            }
+        }
+    }
 }
 
 /// Side lyrics mode: cover on the left, vertically & horizontally centered prev/active/next lyrics on the right.
@@ -163,10 +330,15 @@ fn draw_side_lyrics(frame: &mut Frame, app: &mut App, area: Rect) {
         ])
         .split(area);
 
-    render_cover_into(frame, app, cols[1]);
+    cover_pane::draw(frame, app, cols[1]);
 
     let vlines: Vec<Line> = (0..cols[2].height)
-        .map(|_| Line::from(Span::styled(" │ ", Style::default().fg(Color::Rgb(42, 46, 56)))))
+        .map(|_| {
+            Line::from(Span::styled(
+                " │ ",
+                Style::default().fg(Color::Rgb(42, 46, 56)),
+            ))
+        })
         .collect();
     frame.render_widget(Paragraph::new(vlines), cols[2]);
 
@@ -183,32 +355,6 @@ fn draw_side_lyrics(frame: &mut Frame, app: &mut App, area: Rect) {
         .split(cols[3]);
 
     draw_side_focused_lyrics(frame, app, right_rows[1]);
-}
-
-fn render_cover_into(frame: &mut Frame, app: &mut App, area: Rect) {
-    if area.width < 6 || area.height < 4 {
-        return;
-    }
-    let analysis = app.analyzer.frame();
-    let orbit_bands = if app.config.visualizer_mode == VisualizerMode::Orbit {
-        Some(&analysis.bands)
-    } else {
-        None
-    };
-    app.cover.render(
-        area.width as usize,
-        area.height as usize,
-        app.config.cover_mode,
-        app.config.glyph_palette,
-        analysis.bass,
-        orbit_bands,
-    );
-    frame.render_widget(
-        AsciiFrameWidget {
-            frame: &app.cover.frame,
-        },
-        area,
-    );
 }
 
 fn accent_color(app: &App) -> Color {
@@ -244,12 +390,13 @@ fn build_active_word_line(
         .max(start_ms + 400);
     // Cap overly long instrumental gaps so words don't stall at the start of a line
     let effective_dur = (end_ms - start_ms).min(7500).max(400);
-    let progress = ((pos_ms.saturating_sub(start_ms)) as f64 / effective_dur as f64).clamp(0.0, 0.9999);
+    let progress =
+        ((pos_ms.saturating_sub(start_ms)) as f64 / effective_dur as f64).clamp(0.0, 0.9999);
 
     // Weight each word by its character count (+1 pause weight) for natural pacing
     let weights: Vec<f64> = words
         .iter()
-        .map(|w| (w.chars().count().max(1) as f64) + 1.2)
+        .map(|w| f64::from(cells(w).max(1)) + 1.2)
         .collect();
     let total_w: f64 = weights.iter().sum();
     let target_w = progress * total_w;
@@ -323,7 +470,10 @@ fn draw_karaoke_block(frame: &mut Frame, app: &App, area: Rect, max_lines: usize
                     ));
                 } else {
                     let st = if offset.abs() == 1 { dim_near } else { dim_far };
-                    rendered.push(Line::from(Span::styled(lines[idx as usize].text.clone(), st)));
+                    rendered.push(Line::from(Span::styled(
+                        lines[idx as usize].text.clone(),
+                        st,
+                    )));
                 }
             }
             rendered
@@ -355,7 +505,11 @@ fn draw_side_focused_lyrics(frame: &mut Frame, app: &App, area: Rect) {
     let far = Style::default().fg(Color::Rgb(70, 76, 90));
 
     let out_lines: Vec<Line<'static>> = match &app.lyrics {
-        LyricsState::Idle => vec![Line::from(""), Line::from(""), Line::from(Span::styled("выбери трек", far))],
+        LyricsState::Idle => vec![
+            Line::from(""),
+            Line::from(""),
+            Line::from(Span::styled("выбери трек", far)),
+        ],
         LyricsState::Loading { .. } => vec![
             Line::from(""),
             Line::from(""),
@@ -413,7 +567,9 @@ fn draw_side_focused_lyrics(frame: &mut Frame, app: &App, area: Rect) {
                 .map(|s| {
                     Line::from(Span::styled(
                         s.clone(),
-                        Style::default().fg(Color::White).add_modifier(Modifier::BOLD),
+                        Style::default()
+                            .fg(Color::White)
+                            .add_modifier(Modifier::BOLD),
                     ))
                 })
                 .unwrap_or_else(|| Line::from(""));
@@ -434,8 +590,9 @@ fn draw_side_focused_lyrics(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_zen_transport(frame: &mut Frame, app: &mut App, area: Rect) {
+    let icons = ControlIcons::for_set(app.config.icon_set);
     let icon = if app.snapshot.state == TransportState::Playing {
-        "▶"
+        icons.play
     } else {
         "||"
     };
@@ -447,8 +604,11 @@ fn draw_zen_transport(frame: &mut Frame, app: &mut App, area: Rect) {
     let dur_ms = app.snapshot.duration_ms.unwrap_or(0);
     let time_str = format!(" {} / {}  ", format_time_ms(pos_ms), format_time_ms(dur_ms));
 
-    let left_w = (track_label.chars().count() as u16).min(area.width / 2);
-    let right_w = (time_str.chars().count() as u16).min(area.width / 3);
+    let aux_w = aux_controls_width(&icons) + 2;
+    let aux_w = if area.width >= aux_w + 22 { aux_w } else { 0 };
+    let remaining_w = area.width - aux_w;
+    let left_w = cells(&track_label).min(remaining_w / 2);
+    let right_w = cells(&time_str).min(remaining_w / 3);
 
     let cols = Layout::default()
         .direction(Direction::Horizontal)
@@ -456,14 +616,18 @@ fn draw_zen_transport(frame: &mut Frame, app: &mut App, area: Rect) {
             Constraint::Length(left_w),
             Constraint::Min(6),
             Constraint::Length(right_w),
+            Constraint::Length(aux_w),
         ])
         .split(area);
 
-    app.hitboxes.progress_bar = cols[1];
+    app.hitboxes.add(cols[1], HitAction::Progress);
 
     frame.render_widget(
-        Paragraph::new(track_label)
-            .style(Style::default().fg(Color::White).add_modifier(Modifier::BOLD)),
+        Paragraph::new(fit_cells(&track_label, cols[0].width)).style(
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
         cols[0],
     );
 
@@ -492,7 +656,9 @@ fn draw_zen_transport(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 
     frame.render_widget(
-        Paragraph::new(time_str).style(Style::default().fg(Color::Rgb(135, 145, 165))),
+        Paragraph::new(fit_cells(&time_str, cols[2].width))
+            .style(Style::default().fg(Color::Rgb(135, 145, 165))),
         cols[2],
     );
+    draw_aux_controls(frame, app, cols[3], &icons);
 }

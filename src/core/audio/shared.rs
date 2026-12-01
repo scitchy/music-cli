@@ -1,13 +1,24 @@
 use crate::core::audio::PcmBlock;
+use crate::core::queue::QueueTransition;
 use crate::core::types::{OutputFormatInfo, OutputMode};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, SampleFormat, Stream, StreamConfig};
-use ringbuf::{HeapCons, HeapProd};
 use ringbuf::traits::{Consumer, Producer};
+use ringbuf::{HeapCons, HeapProd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
+const CONSUMED: u64 = 1 << 63;
+
+pub(super) enum TransitionStatus {
+    Waiting,
+    Consumed,
+    Cancelled,
+}
+
 pub struct OutputSharedState {
+    queue_revision: AtomicU64,
+    transition_gate: AtomicU64,
     pub active_generation: AtomicU64,
     pub ended_generation: AtomicU64,
     pub current_track_id: AtomicU64,
@@ -20,6 +31,8 @@ pub struct OutputSharedState {
 impl OutputSharedState {
     pub fn new(initial_volume: f32) -> Self {
         Self {
+            queue_revision: AtomicU64::new(0),
+            transition_gate: AtomicU64::new(0),
             active_generation: AtomicU64::new(0),
             ended_generation: AtomicU64::new(0),
             current_track_id: AtomicU64::new(0),
@@ -28,6 +41,69 @@ impl OutputSharedState {
             paused: AtomicBool::new(true),
             volume_bits: AtomicU32::new(initial_volume.clamp(0.0, 1.0).to_bits()),
         }
+    }
+
+    pub fn set_queue_revision(&self, revision: u64) {
+        self.queue_revision.store(revision, Ordering::Release);
+        let gate = self.transition_gate.load(Ordering::Acquire);
+        if gate & CONSUMED == 0 {
+            let _ =
+                self.transition_gate
+                    .compare_exchange(gate, 0, Ordering::AcqRel, Ordering::Acquire);
+        }
+    }
+
+    pub fn current_queue_revision(&self) -> u64 {
+        self.queue_revision.load(Ordering::Acquire)
+    }
+
+    pub fn arm_transition(&self, transition: QueueTransition) -> bool {
+        if self.current_queue_revision() != transition.queue_revision {
+            return false;
+        }
+        self.transition_gate
+            .store(transition.token, Ordering::Release);
+        if self.current_queue_revision() != transition.queue_revision {
+            let _ = self.transition_gate.compare_exchange(
+                transition.token,
+                0,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn transition_status(&self, token: u64) -> TransitionStatus {
+        let gate = self.transition_gate.load(Ordering::Acquire);
+        if gate == token | CONSUMED {
+            TransitionStatus::Consumed
+        } else if gate == token {
+            TransitionStatus::Waiting
+        } else {
+            TransitionStatus::Cancelled
+        }
+    }
+
+    pub fn transition_consumed(&self, token: u64) -> bool {
+        self.transition_gate.load(Ordering::Acquire) == token | CONSUMED
+    }
+
+    pub(super) fn accept_block(&self, block: &PcmBlock) -> bool {
+        let Some(transition) = block.transition else {
+            return true;
+        };
+        self.current_queue_revision() == transition.queue_revision
+            && self
+                .transition_gate
+                .compare_exchange(
+                    transition.token,
+                    transition.token | CONSUMED,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
     }
 
     pub fn set_volume(&self, v: f32) {
@@ -78,20 +154,20 @@ impl SharedOutput {
     ) -> Result<Self, String> {
         let host = cpal::default_host();
         let device = if let Some(target) = name {
-            host.output_devices()
-                .ok()
-                .and_then(|mut iter| {
-                    iter.find(|d| {
-                        d.description()
-                            .map(|desc| desc.name() == target)
-                            .unwrap_or(false)
-                    })
+            host.output_devices().ok().and_then(|mut iter| {
+                iter.find(|d| {
+                    d.description()
+                        .map(|desc| desc.name() == target)
+                        .unwrap_or(false)
                 })
-                .or_else(|| host.default_output_device())
+            })
         } else {
             host.default_output_device()
         }
-        .ok_or_else(|| "Аудиоустройство вывода не найдено".to_string())?;
+        .ok_or_else(|| match name {
+            Some(target) => format!("Аудиоустройство «{target}» не найдено"),
+            None => "Системный аудиовыход не найден".to_string(),
+        })?;
 
         Self::open_device(device, cons, analysis_prod, shared)
     }
@@ -246,7 +322,7 @@ impl CallbackState {
 
             match self.cons.try_pop() {
                 Some(b) => {
-                    if b.generation != active_gen {
+                    if b.generation != active_gen || !self.shared.accept_block(&b) {
                         continue;
                     }
                     if b.is_track_end {
@@ -258,9 +334,7 @@ impl CallbackState {
                     self.shared
                         .current_track_id
                         .store(b.track_id, Ordering::Relaxed);
-                    self.shared
-                        .position_ms
-                        .store(b.start_ms, Ordering::Relaxed);
+                    self.shared.position_ms.store(b.start_ms, Ordering::Relaxed);
                     self.current_block = Some(b);
                     self.block_frame_idx = 0;
                     if self.was_starved {
@@ -290,12 +364,9 @@ impl CallbackState {
                 (m, m)
             };
             self.block_frame_idx += 1;
+            let _ = self.analysis_prod.try_push((l, r));
             let g = self.smoothed_gain;
-            let out_l = (l * g).clamp(-1.0, 1.0);
-            let out_r = (r * g).clamp(-1.0, 1.0);
-            // Lock-free push to FFT analyzer; drops silently if analyzer lags
-            let _ = self.analysis_prod.try_push((out_l, out_r));
-            (out_l, out_r)
+            ((l * g).clamp(-1.0, 1.0), (r * g).clamp(-1.0, 1.0))
         } else {
             (0.0, 0.0)
         }
@@ -347,8 +418,8 @@ impl CallbackState {
                     *s = 0;
                 }
             } else {
-                frame[0] = (((l + r) as f64 * 0.5) * scale)
-                    .clamp(i32::MIN as f64, i32::MAX as f64) as i32;
+                frame[0] =
+                    (((l + r) as f64 * 0.5) * scale).clamp(i32::MIN as f64, i32::MAX as f64) as i32;
             }
         }
     }
@@ -387,5 +458,88 @@ impl CallbackState {
                 frame[0] = ((((l + r) * 0.25) + 0.5) * u16::MAX as f32) as u16;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::App;
+    use crate::config::AppConfig;
+    use crate::core::audio::BLOCK_FRAMES;
+    use crate::core::fft::{AudioAnalyzer, FFT_SIZE};
+    use crate::core::types::{CoverMode, VisualizerMode};
+    use ratatui::{Terminal, backend::TestBackend};
+    use ringbuf::{HeapRb, traits::Split};
+
+    #[test]
+    fn ten_percent_volume_still_drives_both_visualizers() {
+        let (mut output, cons) = HeapRb::new(FFT_SIZE / BLOCK_FRAMES).split();
+        let (analysis_prod, analysis_cons) = HeapRb::new(FFT_SIZE).split();
+        let shared = Arc::new(OutputSharedState::new(0.1));
+        shared.paused.store(false, Ordering::Release);
+        let mut callback = CallbackState {
+            cons,
+            analysis_prod,
+            shared,
+            channels: 2,
+            in_channels: 2,
+            current_block: None,
+            block_frame_idx: 0,
+            smoothed_gain: 0.0,
+            ramp_step: 1.0,
+            was_starved: false,
+        };
+        for start in (0..FFT_SIZE).step_by(BLOCK_FRAMES) {
+            let mut block = PcmBlock {
+                valid_frames: BLOCK_FRAMES,
+                ..PcmBlock::default()
+            };
+            for (index, stereo) in block.samples.chunks_exact_mut(2).enumerate() {
+                let phase = (start + index) as f32 * std::f32::consts::TAU / 48_000.0;
+                let sample = 0.014
+                    * ((phase * 210.0).sin() + (phase * 1170.0).sin() + (phase * 5070.0).sin());
+                stereo.copy_from_slice(&[sample, -sample]);
+            }
+            assert!(output.try_push(block).is_ok());
+        }
+        let mut loudest: f32 = 0.0;
+        for _ in 0..FFT_SIZE {
+            loudest = loudest.max(callback.next_stereo_frame().0.abs());
+        }
+        assert!(loudest > 0.0 && loudest < 0.001);
+        let (mut app, _, _) = App::for_test(AppConfig::default());
+        app.analyzer = AudioAnalyzer::new(analysis_cons, 48_000);
+        let level = app
+            .analyzer
+            .update(0.05, true)
+            .bands
+            .into_iter()
+            .fold(0.0, f32::max);
+        assert!(level > 0.1, "FFT band: {level}");
+        let mut terminal = Terminal::new(TestBackend::new(60, 28)).unwrap();
+        app.config.cover_mode = CoverMode::StaticGlow;
+        for mode in [VisualizerMode::Perimeter, VisualizerMode::Bars] {
+            app.config.visualizer_mode = mode;
+            terminal
+                .draw(|frame| crate::ui::cover_pane::draw(frame, &mut app, frame.area()))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let cover = crate::ui::cover_pane::layout_for(&app, buffer.area).cover;
+            assert!(
+                buffer.content().iter().enumerate().any(|(index, cell)| {
+                    let (x, y) = buffer.pos_of(index);
+                    !cover.contains((x, y).into()) && cell.symbol() != " "
+                }),
+                "{mode:?} was blank"
+            );
+        }
+        let decayed = app
+            .analyzer
+            .update(0.5, true)
+            .bands
+            .into_iter()
+            .fold(0.0, f32::max);
+        assert!(decayed < 0.01, "stale FFT: {decayed}");
     }
 }

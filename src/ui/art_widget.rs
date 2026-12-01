@@ -41,7 +41,7 @@ impl Widget for FullscreenTowersWidget<'_> {
         const BLOCKS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
         let w = area.width as usize;
         let h = area.height as usize;
-        if w < 4 || h == 0 {
+        if w == 0 || h == 0 {
             return;
         }
 
@@ -60,9 +60,17 @@ impl Widget for FullscreenTowersWidget<'_> {
         let start_x = area.x + ((w.saturating_sub(used_w)) / 2) as u16;
 
         for i in 0..count {
-            let b_idx = i * NUM_BANDS / count;
-            let level = self.analysis.bands[b_idx].clamp(0.0, 1.0);
-            let peak = self.analysis.peaks[b_idx].clamp(0.0, 1.0);
+            let range = i * NUM_BANDS / count..(i + 1) * NUM_BANDS / count;
+            let level = self.analysis.bands[range.clone()]
+                .iter()
+                .copied()
+                .fold(0.0, f32::max)
+                .min(1.0);
+            let peak = self.analysis.peaks[range]
+                .iter()
+                .copied()
+                .fold(0.0, f32::max)
+                .min(1.0);
             let x0 = start_x + (i * stride) as u16;
 
             let total_eighths = (level * (h * 8) as f32).round() as usize;
@@ -105,7 +113,7 @@ impl Widget for FullscreenTowersWidget<'_> {
 }
 
 #[inline]
-fn lerp_rgb(a: Rgb, b: Rgb, t: f32) -> Rgb {
+pub(super) fn lerp_rgb(a: Rgb, b: Rgb, t: f32) -> Rgb {
     let t = t.clamp(0.0, 1.0);
     Rgb::new(
         (a.r as f32 * (1.0 - t) + b.r as f32 * t).round() as u8,

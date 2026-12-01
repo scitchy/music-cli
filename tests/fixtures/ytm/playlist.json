@@ -1,0 +1,21 @@
+{
+  "header": { "musicDetailHeaderRenderer": { "title": { "runs": [{ "text": "Playlist A" }] } } },
+  "contents": { "singleColumnBrowseResultsRenderer": { "tabs": [
+    { "tabRenderer": { "content": { "sectionListRenderer": { "contents": [
+      { "musicPlaylistShelfRenderer": {
+        "playlistId": "PLanon",
+        "contents": [
+          { "musicResponsiveListItemRenderer": {
+            "playlistItemData": { "videoId": "SampleID001", "playlistSetVideoId": "occurrence_a" },
+            "flexColumns": [{ "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Track A" }] } } }]
+          }},
+          { "musicResponsiveListItemRenderer": {
+            "playlistItemData": { "videoId": "SampleID001", "playlistSetVideoId": "occurrence_b" },
+            "flexColumns": [{ "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Track A" }] } } }]
+          }},
+          { "continuationItemRenderer": { "continuationEndpoint": { "continuationCommand": { "token": "anon_playlist_token" } } } }
+        ]
+      }}
+    ]}}}}
+  ]}}
+}

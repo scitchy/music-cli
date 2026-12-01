@@ -1,0 +1,24 @@
+{
+  "contents": { "singleColumnMusicWatchNextResultsRenderer": {
+    "tabbedRenderer": { "watchNextTabbedResultsRenderer": { "tabs": [
+      { "tabRenderer": { "content": { "musicQueueRenderer": { "content": {
+        "playlistPanelRenderer": {
+          "playlistId": "RDAMVMSampleID001",
+          "isInfinite": true,
+          "contents": [
+            { "playlistPanelVideoRenderer": {
+              "title": { "runs": [{ "text": "Track A" }] },
+              "videoId": "SampleID001",
+              "lengthText": { "runs": [{ "text": "3:27" }] },
+              "shortBylineText": { "runs": [{ "text": "Artist A" }] }
+            }},
+            { "playlistPanelVideoWrapperRenderer": { "primaryRenderer": {
+              "playlistPanelVideoRenderer": { "title": { "runs": [{ "text": "Track B" }] }, "videoId": "SampleID002" }
+            }}}
+          ],
+          "continuations": [{ "nextRadioContinuationData": { "continuation": "anon_radio_token" } }]
+        }
+      }}}}}
+    ]}}
+  }}
+}

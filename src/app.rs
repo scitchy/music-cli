@@ -1,24 +1,36 @@
+pub mod local;
+mod transport;
+pub mod ytm;
+pub mod ytm_account;
+
+use self::local::{LocalRow, LocalState};
+use self::transport::Transport;
+use self::ytm::YtmState;
 use crate::config::{
-    AppConfig, StartupLibrary, load_config, resolve_startup_library, save_config,
-    suggested_music_folders,
+    AppConfig, LibraryOrigin, StartupLibrary, library_cache_path, load_config, normalize_roots,
+    resolve_startup_library, suggested_music_folders,
 };
 use crate::core::art::{ArtLoaded, ArtRequest, CoverRenderer, CoverTexture, spawn_art_worker};
 use crate::core::audio::AudioEngine;
 use crate::core::audio::shared::list_output_devices;
 use crate::core::fft::AudioAnalyzer;
-use crate::core::library::{LibraryEvent, sort_tracks, spawn_library_scan};
+use crate::core::library::{LibraryEvent, index::deduplicate_roots};
 use crate::core::lyrics::{LyricsLoaded, LyricsRequest, LyricsState, spawn_lyrics_worker};
+use crate::core::queue::{QueueSource, QueueState};
 use crate::core::stream::youtube::{
-    StreamRequest, StreamResult, find_yt_dlp, spawn_stream_worker,
+    ResolveRequest, ResolveResponse, StreamRequest, StreamResult, find_js_runtime, find_yt_dlp,
+    spawn_resolver, spawn_stream_worker,
 };
 use crate::core::types::{
-    AudioCommand, AudioEvent, OutputMode, Playable, PlaybackSnapshot, RadioStation, RepeatMode,
-    RequestId, SortDir, SortField, SourceTab, TrackId, TrackMeta, TrackSource, TransportState,
-    ViewMode, YtTrackItem,
+    AudioCommand, AudioEvent, OutputMode, PlaybackSnapshot, PlayerView, RadioStation, RequestId,
+    SortDir, SortField, SourceTab, TrackId, TrackMeta, TrackSource, TransportState,
 };
-use crossbeam_channel::{Receiver, Sender, bounded};
-use rand::seq::SliceRandom;
-use ratatui::layout::Rect;
+use crate::core::ytm::model::{YtmCapabilities, YtmItem};
+use crate::core::ytm::worker::{CatalogRequest, CatalogResponse};
+use crate::ui::hitboxes::HitboxRegistry;
+use crate::ui::settings::SettingsState;
+use crate::ui::text_input::TextField;
+use crossbeam_channel::{Receiver, Sender};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
@@ -26,46 +38,32 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-#[derive(Debug, Clone)]
-pub enum LocalRow {
-    BackToRoot,
-    Playlist {
-        name: String,
-        path: PathBuf,
-        count: usize,
-    },
-    Track(TrackId),
+pub struct PendingDevice {
+    request_id: RequestId,
+    pub device: Option<String>,
+    pub mode_only: bool,
+    #[cfg(windows)]
+    pub mode: OutputMode,
 }
 
-#[derive(Debug, Default, Clone, Copy)]
-pub struct UiHitboxes {
-    pub btn_back10: Rect,
-    pub btn_prev: Rect,
-    pub btn_play: Rect,
-    pub btn_next: Rect,
-    pub btn_fwd10: Rect,
-    pub btn_shuffle: Rect,
-    pub btn_repeat: Rect,
-    pub btn_vol: Rect,
-    pub btn_cover_mode: Rect,
-    pub btn_glyph_mode: Rect,
-    pub btn_viz_mode: Rect,
-    pub btn_zen_layout: Rect,
-    pub progress_bar: Rect,
-    pub tab_local: Rect,
-    pub tab_youtube: Rect,
-    pub tab_radio: Rect,
-    pub search_box: Rect,
-    pub sort_btn: Rect,
-    pub track_list: Rect,
+#[cfg(test)]
+#[derive(Default)]
+enum ConfigTestTarget {
+    #[default]
+    Normal,
+    InMemory,
+    File(PathBuf),
 }
 
 pub struct App {
     pub config: AppConfig,
+    saved_config: AppConfig,
+    pub config_save_error: Option<String>,
     pub audio: AudioEngine,
     pub snapshot: PlaybackSnapshot,
     pub analyzer: AudioAnalyzer,
     pub cover: CoverRenderer,
+    pub graphics: crate::ui::terminal_graphics::GraphicsManager,
     pub art_req_tx: Sender<ArtRequest>,
     pub art_res_rx: Receiver<ArtLoaded>,
     pub loaded_art_track: Option<TrackId>,
@@ -75,48 +73,48 @@ pub struct App {
     pub lyrics_res_rx: Receiver<LyricsLoaded>,
     pub loaded_lyrics_track: Option<TrackId>,
     pub lyrics_scroll: usize,
-    pub view_mode: ViewMode,
+    pub view_mode: PlayerView,
+    pub zen_hands: bool,
 
     pub library_rx: Receiver<LibraryEvent>,
     pub scan_cancel: Arc<AtomicBool>,
     pub scanning: bool,
     pub scanned_count: usize,
-    #[allow(dead_code)]
     pub roots: Vec<PathBuf>,
 
     pub tracks_by_id: HashMap<TrackId, TrackMeta>,
     pub all_tracks: Vec<TrackMeta>,
     pub visible_ids: Vec<TrackId>,
     pub local_rows: Vec<LocalRow>,
-    pub current_playlist: Option<PathBuf>,
+    pub local: LocalState,
     pub selected_idx: usize,
     pub list_scroll: usize,
 
-    pub queue: Vec<TrackId>,
-    pub queue_pos: Option<usize>,
-    pub history: Vec<TrackId>,
-    pub queue_revision: u64,
+    pub queue: QueueState,
+    transport: Transport,
+    pub ytm: YtmState,
+    catalog_tx: Sender<CatalogRequest>,
+    catalog_rx: Receiver<CatalogResponse>,
+    resolve_tx: Sender<ResolveRequest>,
+    prefetch_tx: Sender<ResolveRequest>,
+    resolve_rx: Receiver<ResolveResponse>,
+    pending_stream_meta: Option<TrackMeta>,
 
     pub active_tab: SourceTab,
-    pub search_query: String,
+    radio_search: TextField,
     pub search_focused: bool,
     pub show_help: bool,
     pub show_settings: bool,
     pub show_folder_picker: bool,
-    pub folder_input: String,
+    pub folder_input: TextField,
     pub folder_presets: Vec<(String, PathBuf)>,
     pub folder_preset_idx: usize,
     pub audio_devices: Vec<String>,
-    pub settings_selected: usize,
+    pub settings: SettingsState,
+    pub pending_device: Option<PendingDevice>,
 
     pub stream_req_tx: Sender<StreamRequest>,
     pub stream_res_rx: Receiver<StreamResult>,
-    pub yt_dlp_available: bool,
-    pub yt_items: Vec<YtTrackItem>,
-    pub yt_selected: usize,
-    pub yt_scroll: usize,
-    pub yt_busy: bool,
-
     pub radio_stations: Vec<RadioStation>,
     pub radio_selected: usize,
     pub radio_scroll: usize,
@@ -125,49 +123,67 @@ pub struct App {
     pub stream_now_playing: Option<TrackMeta>,
 
     pub status_msg: Option<(String, Instant)>,
-    pub hitboxes: UiHitboxes,
+    pub hitboxes: HitboxRegistry,
     pub should_quit: bool,
 
     next_req_id: RequestId,
-    last_click: Option<(usize, Instant)>,
+    #[cfg(test)]
+    test_config: ConfigTestTarget,
 }
 
 impl App {
     pub fn new(cli_paths: Vec<PathBuf>) -> Result<Self, String> {
         let config = load_config();
         let startup = resolve_startup_library(&cli_paths, &config);
-        let (roots, show_folder_picker) = match startup {
-            StartupLibrary::Ready(r) => (r, false),
-            StartupLibrary::NeedsPicker => (Vec::new(), true),
+        let (roots, persist_roots, show_folder_picker, startup_status) = match startup {
+            StartupLibrary::Ready { roots, origin } => {
+                (roots, origin != LibraryOrigin::Saved, false, None)
+            }
+            StartupLibrary::SingleFile(path) => (vec![path], false, false, None),
+            StartupLibrary::NeedsPicker(message) => (Vec::new(), false, true, message),
         };
         let (audio, analysis_cons, out_rate) = AudioEngine::start(
             config.volume,
             config.audio_device.clone(),
             config.output_mode,
         )?;
+        let mut app = Self::with_audio(config, audio, AudioAnalyzer::new(analysis_cons, out_rate));
+        app.ytm.capabilities = YtmCapabilities {
+            helper: find_yt_dlp().is_some(),
+            runtime: find_js_runtime(),
+        };
+        app.folder_presets = suggested_music_folders();
+        app.show_folder_picker = show_folder_picker;
+        app.status_msg = startup_status.map(|message| (message, Instant::now()));
+        app.roots = deduplicate_roots(roots);
+        app.local.cache_path = Some(library_cache_path());
+        app.start_library_scan();
+        app.restore_ytm_account();
+        if persist_roots {
+            app.persist_library_roots();
+        }
+        Ok(app)
+    }
+
+    fn with_audio(config: AppConfig, audio: AudioEngine, analyzer: AudioAnalyzer) -> Self {
         let snapshot = audio.snapshot();
-        let analyzer = AudioAnalyzer::new(analysis_cons, out_rate);
-        let cover = CoverRenderer::new();
         let (art_req_tx, art_res_rx) = spawn_art_worker();
         let (lyrics_req_tx, lyrics_res_rx) = spawn_lyrics_worker();
         let (stream_req_tx, stream_res_rx) = spawn_stream_worker();
-        let yt_dlp_available = find_yt_dlp().is_some();
-        let audio_devices = list_output_devices();
-        let folder_presets = suggested_music_folders();
-
-        let (lib_tx, library_rx) = bounded::<LibraryEvent>(128);
-        let scan_cancel = Arc::new(AtomicBool::new(false));
-        let scanning = !roots.is_empty();
-        if scanning {
-            spawn_library_scan(roots.clone(), lib_tx, scan_cancel.clone());
-        }
-
-        Ok(Self {
+        let (catalog_tx, catalog_rx) = crate::core::ytm::worker::spawn();
+        let (resolve_results, resolve_rx) = crossbeam_channel::bounded(16);
+        let resolve_tx = spawn_resolver("ytm-resolve", resolve_results.clone());
+        let prefetch_tx = spawn_resolver("ytm-prefetch", resolve_results);
+        Self {
+            saved_config: config.clone(),
+            zen_hands: config.zen_hands,
             config,
+            config_save_error: None,
             audio,
             snapshot,
             analyzer,
-            cover,
+            cover: CoverRenderer::new(),
+            graphics: Default::default(),
             art_req_tx,
             art_res_rx,
             loaded_art_track: None,
@@ -176,41 +192,42 @@ impl App {
             lyrics_res_rx,
             loaded_lyrics_track: None,
             lyrics_scroll: 0,
-            view_mode: ViewMode::Split,
-            library_rx,
-            scan_cancel,
-            scanning,
+            view_mode: PlayerView::Split,
+            library_rx: crossbeam_channel::never(),
+            scan_cancel: Arc::new(AtomicBool::new(false)),
+            scanning: false,
             scanned_count: 0,
-            roots,
+            roots: Vec::new(),
             tracks_by_id: HashMap::new(),
             all_tracks: Vec::new(),
             visible_ids: Vec::new(),
             local_rows: Vec::new(),
-            current_playlist: None,
+            local: LocalState::default(),
             selected_idx: 0,
             list_scroll: 0,
-            queue: Vec::new(),
-            queue_pos: None,
-            history: Vec::new(),
-            queue_revision: 1,
+            queue: QueueState::default(),
+            transport: Transport::default(),
+            ytm: YtmState::default(),
+            catalog_tx,
+            catalog_rx,
+            resolve_tx,
+            prefetch_tx,
+            resolve_rx,
+            pending_stream_meta: None,
             active_tab: SourceTab::Local,
-            search_query: String::new(),
+            radio_search: TextField::default(),
             search_focused: false,
             show_help: false,
             show_settings: false,
-            show_folder_picker,
-            folder_input: String::new(),
-            folder_presets,
+            show_folder_picker: false,
+            folder_input: TextField::default(),
+            folder_presets: Vec::new(),
             folder_preset_idx: 0,
-            audio_devices,
-            settings_selected: 0,
+            audio_devices: Vec::new(),
+            settings: SettingsState::default(),
+            pending_device: None,
             stream_req_tx,
             stream_res_rx,
-            yt_dlp_available,
-            yt_items: Vec::new(),
-            yt_selected: 0,
-            yt_scroll: 0,
-            yt_busy: false,
             radio_stations: Vec::new(),
             radio_selected: 0,
             radio_scroll: 0,
@@ -218,11 +235,55 @@ impl App {
             radio_loaded_once: false,
             stream_now_playing: None,
             status_msg: None,
-            hitboxes: UiHitboxes::default(),
+            hitboxes: HitboxRegistry::default(),
             should_quit: false,
             next_req_id: 1,
-            last_click: None,
-        })
+            #[cfg(test)]
+            test_config: ConfigTestTarget::Normal,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        config: AppConfig,
+    ) -> (Self, Receiver<AudioCommand>, Sender<AudioEvent>) {
+        use ringbuf::traits::Split;
+        let (audio, commands, events) = AudioEngine::for_test(config.volume);
+        let (_, analysis) = ringbuf::HeapRb::new(16384).split();
+        let mut app = Self::with_audio(config, audio, AudioAnalyzer::new(analysis, 48_000));
+        app.test_config = ConfigTestTarget::InMemory;
+        app.catalog_tx = crossbeam_channel::bounded(1).0;
+        app.resolve_tx = crossbeam_channel::bounded(1).0;
+        app.prefetch_tx = crossbeam_channel::bounded(1).0;
+        (app, commands, events)
+    }
+
+    fn persist_config(&mut self) {
+        let save = || crate::config::save_config_changes(&self.saved_config, &self.config);
+        #[cfg(not(test))]
+        let result = save();
+        #[cfg(test)]
+        let result = match &self.test_config {
+            ConfigTestTarget::File(path) => {
+                crate::config::save_config_changes_for_test(path, &self.saved_config, &self.config)
+            }
+            ConfigTestTarget::InMemory => Ok(()),
+            ConfigTestTarget::Normal => save(),
+        };
+        match result {
+            Ok(()) => {
+                self.saved_config = self.config.clone();
+                self.config_save_error = None;
+            }
+            Err(error) => {
+                self.config_save_error = Some(format!("Не удалось сохранить настройки: {error}"));
+            }
+        }
+    }
+
+    fn persist_library_roots(&mut self) {
+        self.config.library_roots.clone_from(&self.roots);
+        self.persist_config();
     }
 
     fn alloc_req(&mut self) -> RequestId {
@@ -237,7 +298,7 @@ impl App {
 
     pub fn current_track(&self) -> Option<&TrackMeta> {
         let tid = self.snapshot.track_id?;
-        if let Some(local) = self.tracks_by_id.get(&tid) {
+        if let Some(local) = self.local_track(tid) {
             return Some(local);
         }
         if let Some(ref stream) = self.stream_now_playing
@@ -249,10 +310,134 @@ impl App {
     }
 
     pub fn tick(&mut self, dt_secs: f32) {
+        self.handle_ytm_account();
         self.snapshot = self.audio.snapshot();
+        while let Ok(response) = self.catalog_rx.try_recv() {
+            self.handle_catalog(response);
+        }
+        while let Ok(response) = self.resolve_rx.try_recv() {
+            self.handle_resolve(response);
+        }
+
+        // Downloads, helper installation and station discovery run on the auxiliary lane.
+        while let Ok(res) = self.stream_res_rx.try_recv() {
+            match res {
+                StreamResult::YtDownload { generation, result } => {
+                    if generation == self.ytm.session_generation {
+                        match result {
+                            Ok((title, path)) => {
+                                self.set_status(format!("Скачано: {title} → {}", path.display()))
+                            }
+                            Err(message) => self.set_status(message),
+                        }
+                    }
+                }
+                StreamResult::YtHelperInstalled(path) => {
+                    self.ytm.helper_installing = false;
+                    self.ytm.helper_error = None;
+                    self.ytm.capabilities.helper = true;
+                    self.ytm.capabilities.runtime = find_js_runtime();
+                    self.ytm.playback_error = None;
+                    self.set_status(format!("yt-dlp установлен: {}", path.display()));
+                }
+                StreamResult::RadioSearchDone(stations) => {
+                    self.radio_busy = false;
+                    self.radio_loaded_once = true;
+                    // Put user favorites first, then search results (deduped by uuid)
+                    let mut combined = self.config.favorite_stations.clone();
+                    let fav_ids: HashSet<String> =
+                        combined.iter().map(|s| s.uuid.clone()).collect();
+                    for s in stations {
+                        if !fav_ids.contains(&s.uuid) {
+                            combined.push(s);
+                        }
+                    }
+                    self.radio_stations = combined;
+                    self.radio_selected = 0;
+                    self.radio_scroll = 0;
+                }
+                StreamResult::YtHelperFailed(message) => {
+                    self.ytm.helper_installing = false;
+                    self.ytm.helper_error = Some(message.clone());
+                    self.set_status(message);
+                }
+                StreamResult::RadioSearchFailed(message) => {
+                    self.radio_busy = false;
+                    self.set_status(message);
+                }
+            }
+        }
+
+        if let Some((_, ts)) = &self.status_msg
+            && ts.elapsed().as_secs() >= 5
+        {
+            self.status_msg = None;
+        }
+
+        // Drain audio events
+        while let Ok(evt) = self.audio.evt_rx.try_recv() {
+            match evt {
+                AudioEvent::Opened { request_id, .. } => self.handle_opened(request_id),
+                AudioEvent::TrackChanged {
+                    track_id,
+                    transition,
+                    ..
+                } => {
+                    if self.handle_gapless(transition, track_id) {
+                        self.prime_next_track();
+                    }
+                }
+                AudioEvent::Ended {
+                    track_id,
+                    request_id,
+                } => self.handle_end_event(request_id, track_id),
+                AudioEvent::SourceExpired {
+                    request_id,
+                    track_id,
+                    position_ms,
+                    autoplay,
+                } => self.handle_expired(request_id, track_id, position_ms, autoplay),
+                AudioEvent::StreamMetadata { title } => {
+                    if let Some(ref mut meta) = self.stream_now_playing
+                        && self.snapshot.track_id == Some(meta.id)
+                        && matches!(meta.source, TrackSource::LiveStream { .. })
+                    {
+                        if let Some((a, t)) = title.split_once(" - ") {
+                            meta.artist = a.trim().to_string();
+                            meta.title = t.trim().to_string();
+                        } else {
+                            meta.title = title;
+                        }
+                    }
+                }
+                AudioEvent::Error { message, .. } => {
+                    self.set_status(message);
+                }
+                AudioEvent::SeekCompleted { request_id, .. } => {
+                    self.handle_seek_completed(request_id)
+                }
+                AudioEvent::TransportChanged(_) => {}
+                AudioEvent::DeviceConfirmed {
+                    request_id,
+                    format,
+                    analysis,
+                } => {
+                    self.finish_device_switch(request_id, Some(format), Some(analysis), None);
+                }
+                AudioEvent::DeviceFailed {
+                    request_id,
+                    active,
+                    analysis,
+                    message,
+                } => {
+                    self.finish_device_switch(request_id, active, analysis, Some(message));
+                }
+            }
+        }
+
         let is_playing = self.snapshot.state == TransportState::Playing;
-        self.analyzer.update(dt_secs, is_playing);
-        self.cover.update(dt_secs, is_playing, self.config.cover_mode);
+        self.cover
+            .update(dt_secs, is_playing, self.config.cover_mode);
 
         // Request artwork whenever active track changes
         if let Some(tid) = self.snapshot.track_id
@@ -308,409 +493,44 @@ impl App {
             }
         }
 
-        // Drain streaming worker results (YouTube search/resolve/download & Radio)
-        while let Ok(res) = self.stream_res_rx.try_recv() {
-            match res {
-                StreamResult::YtSearchDone(items) => {
-                    self.yt_busy = false;
-                    self.yt_items = items;
-                    self.yt_selected = 0;
-                    self.yt_scroll = 0;
-                }
-                StreamResult::YtResolved {
-                    item,
-                    source,
-                    duration_ms,
-                } => {
-                    self.yt_busy = false;
-                    let tid = hash_str(&format!("yt:{}", item.webpage_url));
-                    let meta = TrackMeta {
-                        id: tid,
-                        source: source.clone(),
-                        file_name: item.title.clone(),
-                        title: item.title.clone(),
-                        artist: item.artist.clone(),
-                        album: "YouTube".to_string(),
-                        track_number: None,
-                        disc_number: None,
-                        duration_ms,
-                        container: "stream".to_string(),
-                        codec: "YT".to_string(),
-                        sample_rate: None,
-                        channels: Some(2),
-                        bit_depth: None,
-                        bitrate_kbps: None,
-                        file_size: 0,
-                        mtime_secs: 0,
-                        first_seen_secs: 0,
-                        search_haystack: String::new(),
-                    };
-                    self.stream_now_playing = Some(meta.clone());
-                    let playable = Playable::from(&meta);
-                    let req = self.alloc_req();
-                    let _ = self.audio.cmd_tx.send(AudioCommand::Open {
-                        playable,
-                        autoplay: true,
-                        request_id: req,
-                    });
-                }
-                StreamResult::YtDownloadDone { title, path } => {
-                    self.set_status(format!("Скачано: {title} → {}", path.display()));
-                }
-                StreamResult::YtHelperInstalled(path) => {
-                    self.yt_busy = false;
-                    self.yt_dlp_available = true;
-                    self.set_status(format!("yt-dlp установлен: {}", path.display()));
-                }
-                StreamResult::RadioSearchDone(stations) => {
-                    self.radio_busy = false;
-                    self.radio_loaded_once = true;
-                    // Put user favorites first, then search results (deduped by uuid)
-                    let mut combined = self.config.favorite_stations.clone();
-                    let fav_ids: HashSet<String> =
-                        combined.iter().map(|s| s.uuid.clone()).collect();
-                    for s in stations {
-                        if !fav_ids.contains(&s.uuid) {
-                            combined.push(s);
-                        }
-                    }
-                    self.radio_stations = combined;
-                    self.radio_selected = 0;
-                    self.radio_scroll = 0;
-                }
-                StreamResult::Error(msg) => {
-                    self.yt_busy = false;
-                    self.radio_busy = false;
-                    self.set_status(msg);
-                }
-            }
-        }
+        self.refresh_prefetch_near_eof();
+        self.prefetch_mix();
+        self.analyzer.update(dt_secs, is_playing);
 
-        if let Some((_, ts)) = &self.status_msg
-            && ts.elapsed().as_secs() >= 5
+        self.drain_library_events();
+    }
+
+    fn drain_library_events(&mut self) {
+        let mut dirty = false;
+        while let Ok(event) = self.library_rx.try_recv() {
+            dirty |= self.apply_library_event(event);
+        }
+        if dirty {
+            self.reindex_library();
+        }
+    }
+
+    pub fn select_track_in_list(&mut self, id: TrackId) {
+        let selected = if let Some(slot) = self.queue.original_slot_for_local(&self.visible_ids)
+            && self.visible_ids.get(slot) == Some(&id)
         {
-            self.status_msg = None;
-        }
-
-        // Drain audio events
-        while let Ok(evt) = self.audio.evt_rx.try_recv() {
-            match evt {
-                AudioEvent::Opened { .. } => {
-                    self.prime_next_track();
-                }
-                AudioEvent::TrackChanged { track_id, .. } => {
-                    if let Some(pos) = self.queue.iter().position(|&id| id == track_id) {
-                        self.queue_pos = Some(pos);
-                    }
-                    self.select_track_in_list(track_id);
-                    self.prime_next_track();
-                }
-                AudioEvent::Ended { .. } => {
-                    self.handle_track_ended();
-                }
-                AudioEvent::StreamMetadata { title } => {
-                    if let Some(ref mut meta) = self.stream_now_playing {
-                        if let Some((a, t)) = title.split_once(" - ") {
-                            meta.artist = a.trim().to_string();
-                            meta.title = t.trim().to_string();
-                        } else {
-                            meta.title = title;
-                        }
-                    }
-                }
-                AudioEvent::Error { message, .. } => {
-                    self.set_status(message);
-                }
-                AudioEvent::TransportChanged(_)
-                | AudioEvent::SeekCompleted { .. }
-                | AudioEvent::DeviceChanged(_) => {}
-            }
-        }
-
-        // Drain library events
-        let mut library_dirty = false;
-        while let Ok(evt) = self.library_rx.try_recv() {
-            match evt {
-                LibraryEvent::CacheLoaded(tracks) => {
-                    for t in tracks {
-                        self.tracks_by_id.insert(t.id, t);
-                    }
-                    library_dirty = true;
-                }
-                LibraryEvent::BatchAdded(tracks) => {
-                    for t in tracks {
-                        self.tracks_by_id.insert(t.id, t);
-                    }
-                    library_dirty = true;
-                }
-                LibraryEvent::ScanProgress { scanned } => {
-                    self.scanned_count = scanned;
-                }
-                LibraryEvent::ScanFinished { total, errors } => {
-                    self.scanning = false;
-                    self.scanned_count = total;
-                    if errors > 0 {
-                        self.set_status(format!(
-                            "Сканирование завершено: {total} треков ({errors} пропущено)"
-                        ));
-                    }
-                    library_dirty = true;
-                }
-            }
-        }
-
-        if library_dirty {
-            self.rebuild_library_view();
-        }
-    }
-
-    pub fn rebuild_library_view(&mut self) {
-        let prev_selected_track = match self.local_rows.get(self.selected_idx) {
-            Some(LocalRow::Track(id)) => Some(*id),
-            _ => None,
-        };
-
-        self.all_tracks = self.tracks_by_id.values().cloned().collect();
-        sort_tracks(
-            &mut self.all_tracks,
-            self.config.sort_field,
-            self.config.sort_dir,
-        );
-
-        let query = self.search_query.trim().to_lowercase();
-        let terms: Vec<&str> = query.split_whitespace().collect();
-
-        self.local_rows.clear();
-        self.visible_ids.clear();
-
-        if !terms.is_empty() {
-            // Global search across all tracks and subfolder playlists
-            for t in &self.all_tracks {
-                if terms.iter().all(|term| t.search_haystack.contains(term)) {
-                    self.visible_ids.push(t.id);
-                    self.local_rows.push(LocalRow::Track(t.id));
-                }
-            }
-        } else if let Some(ref pl_dir) = self.current_playlist {
-            // Inside a subfolder playlist
-            self.local_rows.push(LocalRow::BackToRoot);
-            for t in &self.all_tracks {
-                if let TrackSource::Local(ref p) = t.source
-                    && p.starts_with(pl_dir)
-                {
-                    self.visible_ids.push(t.id);
-                    self.local_rows.push(LocalRow::Track(t.id));
-                }
-            }
-        } else {
-            // Root view: group direct subfolders of roots as playlists, plus root-level tracks
-            let mut playlist_counts: HashMap<PathBuf, usize> = HashMap::new();
-            let mut root_tracks: Vec<TrackId> = Vec::new();
-
-            for t in &self.all_tracks {
-                if let TrackSource::Local(ref p) = t.source {
-                    if let Some(root) = self.roots.iter().find(|r| p.starts_with(r))
-                        && let Ok(rel) = p.strip_prefix(root)
-                    {
-                        let mut comps = rel.components();
-                        if let Some(first) = comps.next() {
-                            if comps.next().is_some() {
-                                // Track is inside a subfolder -> count towards top-level subfolder playlist
-                                let pl_path = root.join(first.as_os_str());
-                                *playlist_counts.entry(pl_path).or_insert(0) += 1;
-                                continue;
-                            }
-                        }
-                    }
-                    root_tracks.push(t.id);
-                }
-            }
-
-            let mut playlists: Vec<(String, PathBuf, usize)> = playlist_counts
-                .into_iter()
-                .map(|(path, count)| {
-                    let name = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("Playlist")
-                        .to_string();
-                    (name, path, count)
-                })
-                .collect();
-            playlists.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
-
-            for (name, path, count) in playlists {
-                self.local_rows.push(LocalRow::Playlist { name, path, count });
-            }
-            for id in root_tracks {
-                self.visible_ids.push(id);
-                self.local_rows.push(LocalRow::Track(id));
-            }
-        }
-
-        if let Some(prev_id) = prev_selected_track {
-            if let Some(new_idx) = self
-                .local_rows
+            self.local_rows
                 .iter()
-                .position(|r| matches!(r, LocalRow::Track(id) if *id == prev_id))
-            {
-                self.selected_idx = new_idx;
-            } else if !self.local_rows.is_empty() {
-                self.selected_idx = self.selected_idx.min(self.local_rows.len() - 1);
-            } else {
-                self.selected_idx = 0;
-            }
-        } else if !self.local_rows.is_empty() {
-            self.selected_idx = self.selected_idx.min(self.local_rows.len() - 1);
-        } else {
-            self.selected_idx = 0;
-        }
-    }
-
-    pub fn play_selected(&mut self) {
-        let Some(row) = self.local_rows.get(self.selected_idx).cloned() else {
-            return;
-        };
-        match row {
-            LocalRow::BackToRoot => {
-                self.exit_playlist();
-            }
-            LocalRow::Playlist { path, .. } => {
-                self.current_playlist = Some(path);
-                self.selected_idx = 0;
-                self.list_scroll = 0;
-                self.rebuild_library_view();
-                if self.local_rows.len() > 1 {
-                    self.selected_idx = 1; // focus first track inside playlist
-                }
-            }
-            LocalRow::Track(track_id) => {
-                self.rebuild_queue_starting_at(track_id);
-                self.open_track(track_id, true);
-            }
-        }
-    }
-
-    pub fn exit_playlist(&mut self) {
-        if self.current_playlist.take().is_some() {
-            self.selected_idx = 0;
-            self.list_scroll = 0;
-            self.rebuild_library_view();
-        }
-    }
-
-    pub fn play_track_at_visible_index(&mut self, idx: usize) {
-        if idx < self.local_rows.len() {
-            self.selected_idx = idx;
-            // Single click opens playlist / back; double click plays track
-            if matches!(
-                self.local_rows.get(idx),
-                Some(LocalRow::Playlist { .. } | LocalRow::BackToRoot)
-            ) {
-                self.play_selected();
-                return;
-            }
-            let now = Instant::now();
-            let is_double = self
-                .last_click
-                .map(|(last_i, ts)| last_i == idx && ts.elapsed().as_millis() < 450)
-                .unwrap_or(false);
-            self.last_click = Some((idx, now));
-            if is_double {
-                self.play_selected();
-            }
-        }
-    }
-
-    fn rebuild_queue_starting_at(&mut self, start_id: TrackId) {
-        self.queue_revision += 1;
-        if self.config.shuffle {
-            let mut rest: Vec<TrackId> = self
-                .visible_ids
-                .iter()
-                .copied()
-                .filter(|&id| id != start_id)
-                .collect();
-            let mut rng = rand::rng();
-            rest.shuffle(&mut rng);
-            self.queue.clear();
-            self.queue.push(start_id);
-            self.queue.extend(rest);
-            self.queue_pos = Some(0);
-        } else {
-            self.queue = self.visible_ids.clone();
-            self.queue_pos = self.queue.iter().position(|&id| id == start_id);
-        }
-    }
-
-    pub fn select_track_in_list(&mut self, track_id: TrackId) {
-        if let Some(idx) = self
+                .enumerate()
+                .filter(|(_, row)| row.track.is_some())
+                .nth(slot)
+                .map(|(idx, _)| idx)
+        } else if self
             .local_rows
-            .iter()
-            .position(|r| matches!(r, LocalRow::Track(id) if *id == track_id))
+            .get(self.selected_idx)
+            .is_some_and(|row| row.track == Some(id))
         {
-            self.selected_idx = idx;
-        }
-    }
-
-    fn open_track(&mut self, track_id: TrackId, autoplay: bool) {
-        self.select_track_in_list(track_id);
-        if let Some(cur) = self.snapshot.track_id
-            && cur != track_id
-        {
-            self.history.push(cur);
-            if self.history.len() > 200 {
-                self.history.remove(0);
-            }
-        }
-        let Some(meta) = self.tracks_by_id.get(&track_id) else {
-            return;
+            Some(self.selected_idx)
+        } else {
+            self.local_rows.iter().position(|row| row.track == Some(id))
         };
-        let playable = Playable::from(meta);
-        let request_id = self.alloc_req();
-        let _ = self.audio.cmd_tx.send(AudioCommand::Open {
-            playable,
-            autoplay,
-            request_id,
-        });
-    }
-
-    fn peek_next_track_id(&self) -> Option<TrackId> {
-        if self.queue.is_empty() {
-            return None;
-        }
-        match self.config.repeat {
-            RepeatMode::One => self.snapshot.track_id,
-            RepeatMode::All => {
-                let pos = self.queue_pos.unwrap_or(0);
-                Some(self.queue[(pos + 1) % self.queue.len()])
-            }
-            RepeatMode::Off => {
-                let pos = self.queue_pos?;
-                self.queue.get(pos + 1).copied()
-            }
-        }
-    }
-
-    fn prime_next_track(&self) {
-        let next_playable = self
-            .peek_next_track_id()
-            .and_then(|id| self.tracks_by_id.get(&id))
-            .map(Playable::from);
-        let _ = self.audio.cmd_tx.send(AudioCommand::PrimeNext {
-            playable: next_playable,
-            queue_revision: self.queue_revision,
-        });
-    }
-
-    fn handle_track_ended(&mut self) {
-        if let Some(next_id) = self.peek_next_track_id() {
-            if self.config.repeat != RepeatMode::One {
-                if let Some(pos) = self.queue_pos {
-                    self.queue_pos = Some((pos + 1) % self.queue.len());
-                }
-            }
-            self.open_track(next_id, true);
+        if let Some(idx) = selected {
+            self.selected_idx = idx;
         }
     }
 
@@ -722,60 +542,8 @@ impl App {
             TransportState::Paused => {
                 let _ = self.audio.cmd_tx.send(AudioCommand::SetPaused(false));
             }
-            TransportState::Stopped => {
-                if !self.visible_ids.is_empty() {
-                    self.play_selected();
-                }
-            }
+            TransportState::Stopped => self.play_or_restart_queue(),
             TransportState::Buffering => {}
-        }
-    }
-
-    pub fn next_track(&mut self) {
-        if self.queue.is_empty() {
-            if !self.visible_ids.is_empty() {
-                self.play_selected();
-            }
-            return;
-        }
-        let next_pos = match self.queue_pos {
-            Some(p) if p + 1 < self.queue.len() => p + 1,
-            _ => 0,
-        };
-        self.queue_pos = Some(next_pos);
-        let id = self.queue[next_pos];
-        self.open_track(id, true);
-    }
-
-    pub fn prev_track(&mut self) {
-        // If >3 seconds into track, restart current track first
-        if self.snapshot.position_ms > 3000 && self.snapshot.track_id.is_some() {
-            self.seek_to_ms(0);
-            return;
-        }
-        if let Some(prev_id) = self.history.pop() {
-            if let Some(pos) = self.queue.iter().position(|&id| id == prev_id) {
-                self.queue_pos = Some(pos);
-            }
-            self.select_track_in_list(prev_id);
-            let Some(meta) = self.tracks_by_id.get(&prev_id) else {
-                return;
-            };
-            let playable = Playable::from(meta);
-            let request_id = self.alloc_req();
-            let _ = self.audio.cmd_tx.send(AudioCommand::Open {
-                playable,
-                autoplay: true,
-                request_id,
-            });
-            return;
-        }
-        if let Some(pos) = self.queue_pos
-            && pos > 0
-        {
-            self.queue_pos = Some(pos - 1);
-            let id = self.queue[pos - 1];
-            self.open_track(id, true);
         }
     }
 
@@ -783,96 +551,88 @@ impl App {
         if !self.snapshot.seekable {
             return;
         }
-        let cur = self.snapshot.position_ms as i64;
-        let max_ms = self.snapshot.duration_ms.unwrap_or(u64::MAX) as i64;
-        let target = (cur + delta_ms).clamp(0, max_ms) as u64;
+        let target = self
+            .snapshot
+            .position_ms
+            .saturating_add_signed(delta_ms)
+            .min(self.snapshot.duration_ms.unwrap_or(u64::MAX));
         self.seek_to_ms(target);
-    }
-
-    pub fn seek_to_ms(&mut self, target_ms: u64) {
-        if !self.snapshot.seekable {
-            return;
-        }
-        let request_id = self.alloc_req();
-        let _ = self.audio.cmd_tx.send(AudioCommand::Seek {
-            target_ms,
-            request_id,
-        });
     }
 
     pub fn adjust_volume(&mut self, delta: f32) {
         let next = (self.config.volume + delta).clamp(0.0, 1.0);
         self.config.volume = (next * 100.0).round() / 100.0;
-        let _ = self.audio.cmd_tx.send(AudioCommand::SetVolume(self.config.volume));
-        save_config(&self.config);
-    }
-
-    pub fn toggle_shuffle(&mut self) {
-        self.config.shuffle = !self.config.shuffle;
-        save_config(&self.config);
-
-        if let Some(cur_id) = self.snapshot.track_id {
-            if self.config.shuffle {
-                // Fisher-Yates on remaining tracks, keep current at current index
-                let seen: HashSet<TrackId> = self.history.iter().copied().collect();
-                let mut tail: Vec<TrackId> = self
-                    .visible_ids
-                    .iter()
-                    .copied()
-                    .filter(|&id| id != cur_id && !seen.contains(&id))
-                    .collect();
-                let mut rng = rand::rng();
-                tail.shuffle(&mut rng);
-                self.queue.clear();
-                self.queue.push(cur_id);
-                self.queue.extend(tail);
-                self.queue_pos = Some(0);
-            } else {
-                self.queue = self.visible_ids.clone();
-                self.queue_pos = self.queue.iter().position(|&id| id == cur_id);
-            }
-            self.queue_revision += 1;
-            self.prime_next_track();
-        }
-    }
-
-    pub fn cycle_repeat(&mut self) {
-        self.config.repeat = self.config.repeat.next();
-        save_config(&self.config);
-        self.prime_next_track();
+        let _ = self
+            .audio
+            .cmd_tx
+            .send(AudioCommand::SetVolume(self.config.volume));
+        self.persist_config();
     }
 
     pub fn cycle_cover_mode(&mut self) {
+        self.hitboxes.invalidate();
         self.config.cover_mode = self.config.cover_mode.next();
-        save_config(&self.config);
+        self.persist_config();
     }
 
     pub fn cycle_glyph_palette(&mut self) {
+        self.hitboxes.invalidate();
         self.config.glyph_palette = self.config.glyph_palette.next();
-        save_config(&self.config);
+        self.graphics.invalidate();
+        self.persist_config();
+    }
+
+    pub fn toggle_zen_hands(&mut self) {
+        if !self.view_mode.is_centered_zen() || self.has_modal() {
+            return;
+        }
+        self.zen_hands = !self.zen_hands;
+        self.config.zen_hands = self.zen_hands;
+        self.hitboxes.invalidate();
+        self.graphics.invalidate();
+        self.persist_config();
     }
 
     pub fn cycle_visualizer_mode(&mut self) {
+        self.hitboxes.invalidate();
         self.config.visualizer_mode = self.config.visualizer_mode.next();
-        save_config(&self.config);
+        self.persist_config();
     }
 
-    pub fn toggle_zen(&mut self) {
-        self.view_mode = match self.view_mode {
-            ViewMode::Split => ViewMode::Zen,
-            ViewMode::Zen => ViewMode::Split,
-        };
+    pub fn cycle_player_view(&mut self) {
+        if self.showing_ytm() {
+            self.ytm.expanded = true;
+            self.show_split();
+            self.hitboxes.invalidate();
+            return;
+        }
+        self.view_mode = self.view_mode.next();
+        self.hitboxes.invalidate();
+        if let Some(layout) = self.view_mode.zen_layout() {
+            self.config.zen_layout = layout;
+            self.persist_config();
+        }
     }
 
-    pub fn cycle_zen_layout(&mut self) {
-        self.config.zen_layout = self.config.zen_layout.next();
-        save_config(&self.config);
+    pub fn show_split(&mut self) {
+        if self.view_mode != PlayerView::Split {
+            self.view_mode = PlayerView::Split;
+            self.hitboxes.invalidate();
+        }
+    }
+
+    pub fn has_modal(&self) -> bool {
+        self.show_settings
+            || self.show_folder_picker
+            || self.show_help
+            || self.ytm.account.dialog.is_some()
     }
 
     pub fn scroll_lyrics(&mut self, delta: isize) {
         if let LyricsState::Plain { lines, .. } = &self.lyrics {
             let max_s = lines.len().saturating_sub(1);
-            self.lyrics_scroll = (self.lyrics_scroll as isize + delta).clamp(0, max_s as isize) as usize;
+            self.lyrics_scroll =
+                (self.lyrics_scroll as isize + delta).clamp(0, max_s as isize) as usize;
         }
     }
 
@@ -886,8 +646,8 @@ impl App {
                 _ => SortDir::Asc,
             };
         }
-        save_config(&self.config);
-        self.rebuild_library_view();
+        self.persist_config();
+        self.reindex_library();
     }
 
     pub fn move_selection(&mut self, delta: isize) {
@@ -901,74 +661,85 @@ impl App {
     }
 
     pub fn open_folder_picker(&mut self) {
-        self.show_settings = false;
+        self.hitboxes.invalidate();
+        self.search_focused = false;
         self.folder_presets = suggested_music_folders();
-        self.folder_input = self
+        let initial_path = self
             .roots
             .first()
+            .filter(|root| root.is_dir())
             .map(|p| p.display().to_string())
             .unwrap_or_default();
+        self.folder_input.set(&initial_path);
         self.folder_preset_idx = 0;
         self.show_folder_picker = true;
     }
 
+    pub fn close_folder_picker(&mut self) {
+        self.show_folder_picker = false;
+        self.hitboxes.invalidate();
+    }
+
     pub fn set_library_folder(&mut self, path: PathBuf) {
-        if !path.exists() {
-            self.set_status(format!("Папка не найдена: {}", path.display()));
-            return;
-        }
-        // Cancel old scan and start fresh scan on the chosen folder
-        self.scan_cancel.store(true, Ordering::Relaxed);
-        self.scan_cancel = Arc::new(AtomicBool::new(false));
-
-        self.roots = vec![path.clone()];
-        self.config.library_roots = vec![path.clone()];
-        save_config(&self.config);
-
+        let roots = match normalize_roots(&[path]) {
+            Ok(roots) => roots,
+            Err(message) => {
+                self.set_status(message);
+                return;
+            }
+        };
+        self.roots = roots;
+        self.persist_library_roots();
         self.tracks_by_id.clear();
-        self.all_tracks.clear();
-        self.visible_ids.clear();
         self.local_rows.clear();
-        self.current_playlist = None;
         self.selected_idx = 0;
         self.list_scroll = 0;
-        self.scanned_count = 0;
-        self.scanning = true;
-        self.show_folder_picker = false;
+        self.close_folder_picker();
+        self.close_settings();
+        self.start_library_scan();
+        self.set_status(format!("Папка библиотеки: {}", self.roots[0].display()));
+    }
 
-        let (lib_tx, lib_rx) = bounded::<LibraryEvent>(128);
-        self.library_rx = lib_rx;
-        spawn_library_scan(self.roots.clone(), lib_tx, self.scan_cancel.clone());
-        self.set_status(format!("Папка библиотеки: {}", path.display()));
+    pub fn search_field(&self) -> &TextField {
+        match self.active_tab {
+            SourceTab::Local => self.local.search(),
+            SourceTab::YouTube => &self.ytm.search,
+            SourceTab::Radio => &self.radio_search,
+        }
+    }
+
+    pub fn search_field_mut(&mut self) -> &mut TextField {
+        match self.active_tab {
+            SourceTab::Local => self.local.search_mut(),
+            SourceTab::YouTube => &mut self.ytm.search,
+            SourceTab::Radio => &mut self.radio_search,
+        }
     }
 
     pub fn switch_tab(&mut self, tab: SourceTab) {
+        self.hitboxes.invalidate();
         self.active_tab = tab;
+        self.search_focused = false;
+        if tab == SourceTab::YouTube {
+            self.ytm.expanded = false;
+            self.show_split();
+            self.start_ytm_browser();
+        }
         if tab == SourceTab::Radio && !self.radio_loaded_once && !self.radio_busy {
             self.radio_busy = true;
-            let _ = self
-                .stream_req_tx
-                .try_send(StreamRequest::RadioSearch { query: String::new() });
+            let _ = self.stream_req_tx.try_send(StreamRequest::RadioSearch {
+                query: String::new(),
+            });
         }
     }
 
     pub fn submit_search(&mut self) {
         self.search_focused = false;
         match self.active_tab {
-            SourceTab::Local => {
-                if !self.visible_ids.is_empty() {
-                    self.play_selected();
-                }
-            }
-            SourceTab::YouTube => {
-                let q = self.search_query.trim().to_string();
-                if !q.is_empty() {
-                    self.yt_busy = true;
-                    let _ = self.stream_req_tx.try_send(StreamRequest::YtSearch { query: q });
-                }
-            }
+            SourceTab::Local => self.play_selected(),
+            SourceTab::YouTube => self.submit_ytm_search(),
             SourceTab::Radio => {
-                let q = self.search_query.trim().to_string();
+                let q = self.search_field().as_str().trim().to_string();
                 self.radio_busy = true;
                 let _ = self
                     .stream_req_tx
@@ -980,15 +751,7 @@ impl App {
     pub fn play_current_tab_selection(&mut self) {
         match self.active_tab {
             SourceTab::Local => self.play_selected(),
-            SourceTab::YouTube => {
-                if let Some(item) = self.yt_items.get(self.yt_selected).cloned() {
-                    self.yt_busy = true;
-                    self.set_status(format!("Загрузка потока: {}...", item.title));
-                    let _ = self
-                        .stream_req_tx
-                        .try_send(StreamRequest::YtResolveAndPlay { item });
-                }
-            }
+            SourceTab::YouTube => self.ytm_activate(),
             SourceTab::Radio => {
                 if let Some(st) = self.radio_stations.get(self.radio_selected).cloned() {
                     let tid = hash_str(&format!("radio:{}", st.uuid));
@@ -1003,6 +766,7 @@ impl App {
                         title: st.name.clone(),
                         artist: format!("RADIO · {}", st.country),
                         album: "Radio".to_string(),
+                        album_artist: None,
                         track_number: None,
                         disc_number: None,
                         duration_ms: None,
@@ -1011,21 +775,24 @@ impl App {
                         sample_rate: None,
                         channels: Some(2),
                         bit_depth: None,
-                        bitrate_kbps: if st.bitrate > 0 { Some(st.bitrate) } else { None },
+                        bitrate_kbps: if st.bitrate > 0 {
+                            Some(st.bitrate)
+                        } else {
+                            None
+                        },
                         file_size: 0,
                         mtime_secs: 0,
                         first_seen_secs: 0,
                         search_haystack: String::new(),
                     };
-                    self.stream_now_playing = Some(meta.clone());
-                    self.set_status(format!("Подключение к радио: {}...", st.name));
-                    let playable = Playable::from(&meta);
-                    let req = self.alloc_req();
-                    let _ = self.audio.cmd_tx.send(AudioCommand::Open {
-                        playable,
-                        autoplay: true,
-                        request_id: req,
-                    });
+                    self.set_status(format!("Подключение к радио: {}…", st.name));
+                    self.start_queue(
+                        vec![(tid, QueueSource::Radio(Box::new(meta)))],
+                        0,
+                        true,
+                        None,
+                        false,
+                    );
                 }
             }
         }
@@ -1035,7 +802,7 @@ impl App {
         if self.active_tab != SourceTab::YouTube {
             return;
         }
-        let Some(item) = self.yt_items.get(self.yt_selected).cloned() else {
+        let Some(YtmItem::Track { item, .. }) = self.ytm.selected().cloned() else {
             return;
         };
         let dest = self
@@ -1044,15 +811,30 @@ impl App {
             .cloned()
             .unwrap_or_else(|| PathBuf::from("."));
         self.set_status(format!("Скачиваю «{}» в {}...", item.title, dest.display()));
-        let _ = self
-            .stream_req_tx
-            .try_send(StreamRequest::YtDownload { item, dest_dir: dest });
+        let _ = self.stream_req_tx.try_send(StreamRequest::YtDownload {
+            session: self.ytm.account.session.clone(),
+            generation: self.ytm.session_generation,
+            item,
+            dest_dir: dest,
+        });
     }
 
     pub fn install_yt_dlp(&mut self) {
-        self.yt_busy = true;
-        self.set_status("Скачиваю официальный yt-dlp с GitHub...");
-        let _ = self.stream_req_tx.try_send(StreamRequest::YtInstallHelper);
+        if self.ytm.helper_installing || self.ytm.capabilities.helper {
+            return;
+        }
+        self.ytm.playback_error = None;
+        self.ytm.helper_error = None;
+        if self
+            .stream_req_tx
+            .try_send(StreamRequest::YtInstallHelper)
+            .is_ok()
+        {
+            self.ytm.helper_installing = true;
+            self.set_status("Скачиваю официальный yt-dlp с GitHub…");
+        } else {
+            self.ytm.helper_error = Some("Установщик yt-dlp занят. Попробуй ещё раз".into());
+        }
     }
 
     pub fn toggle_favorite_radio(&mut self) {
@@ -1074,64 +856,120 @@ impl App {
             self.config.favorite_stations.push(st.clone());
             self.set_status(format!("Добавлено в избранное ★: {}", st.name));
         }
-        save_config(&self.config);
+        self.persist_config();
     }
 
     pub fn open_settings(&mut self) {
         self.audio_devices = list_output_devices();
-        if let Some(ref cur) = self.config.audio_device
-            && let Some(idx) = self.audio_devices.iter().position(|d| d == cur)
-        {
-            self.settings_selected = idx;
-        } else {
-            self.settings_selected = 0;
-        }
+        self.audio_devices.sort();
+        self.audio_devices.dedup();
         self.show_settings = true;
+        self.hitboxes.invalidate();
     }
 
-    pub fn apply_selected_device(&mut self) {
-        let dev = self.audio_devices.get(self.settings_selected).cloned();
-        self.config.audio_device = dev.clone();
-        save_config(&self.config);
-        let _ = self.audio.cmd_tx.send(AudioCommand::SetDevice {
-            device_name: dev.clone(),
-            mode: self.config.output_mode,
-        });
-        if let Some(name) = dev {
-            self.set_status(format!("Вывод: {name} ({:?})", self.config.output_mode));
-        }
+    pub fn close_settings(&mut self) {
+        self.show_settings = false;
+        self.hitboxes.invalidate();
     }
 
+    pub fn active_device_selection(&self) -> Option<&str> {
+        self.config.audio_device.as_deref().filter(|name| {
+            self.snapshot
+                .output_format
+                .as_ref()
+                .is_none_or(|output| output.device_name == *name)
+        })
+    }
+
+    pub fn apply_selected_device(&mut self, device: Option<String>) {
+        let mode = self
+            .snapshot
+            .output_format
+            .as_ref()
+            .map_or(self.config.output_mode, |out| out.mode);
+        self.request_device(device, mode, false);
+    }
+
+    #[cfg(windows)]
     pub fn toggle_output_mode(&mut self) {
-        #[cfg(windows)]
+        let mode = match self
+            .snapshot
+            .output_format
+            .as_ref()
+            .map_or(self.config.output_mode, |out| out.mode)
         {
-            self.config.output_mode = match self.config.output_mode {
-                OutputMode::Shared => OutputMode::Exclusive,
-                OutputMode::Exclusive => OutputMode::Shared,
-            };
-            save_config(&self.config);
-            let _ = self.audio.cmd_tx.send(AudioCommand::SetDevice {
-                device_name: self.config.audio_device.clone(),
-                mode: self.config.output_mode,
-            });
-            self.set_status(format!("Режим вывода: WASAPI {:?}", self.config.output_mode));
+            OutputMode::Shared => OutputMode::Exclusive,
+            OutputMode::Exclusive => OutputMode::Shared,
+        };
+        self.request_device(
+            self.active_device_selection().map(str::to_owned),
+            mode,
+            true,
+        );
+    }
+
+    fn request_device(&mut self, device: Option<String>, mode: OutputMode, mode_only: bool) {
+        if self.pending_device.is_some() {
+            self.set_status("Дождись завершения смены аудиовыхода");
+            return;
         }
-        #[cfg(not(windows))]
-        {
-            self.set_status("На Linux вывод идёт через ALSA / PipeWire — выбери устройство ниже");
+        let request_id = self.alloc_req();
+        if let Err(error) = self.audio.cmd_tx.try_send(AudioCommand::SetDevice {
+            request_id,
+            device_name: device.clone(),
+            mode,
+        }) {
+            self.set_status(format!("Не удалось запросить смену аудиовыхода: {error}"));
+            return;
+        }
+        self.pending_device = Some(PendingDevice {
+            request_id,
+            device,
+            mode_only,
+            #[cfg(windows)]
+            mode,
+        });
+        self.set_status("Переключаю аудиовыход…");
+    }
+
+    fn finish_device_switch(
+        &mut self,
+        request_id: RequestId,
+        format: Option<crate::core::types::OutputFormatInfo>,
+        analysis: Option<crate::core::types::AnalysisConsumer>,
+        failure: Option<String>,
+    ) {
+        let Some(pending) = self
+            .pending_device
+            .take_if(|pending| pending.request_id == request_id)
+        else {
+            return;
+        };
+        if let (Some(format), Some(analysis)) = (&format, analysis) {
+            self.analyzer = AudioAnalyzer::new(analysis, format.sample_rate);
+        }
+        self.snapshot.output_format = format.clone();
+
+        if let Some(message) = failure {
+            self.set_status(format!("Ошибка смены аудиовыхода: {message}"));
+        } else if let Some(format) = format {
+            // None continues to follow the system default on the next launch.
+            self.config.audio_device = pending.device.map(|_| format.device_name.clone());
+            self.config.output_mode = format.mode;
+            self.persist_config();
+            self.set_status(format!(
+                "Вывод: {} · {:?} · {} Гц",
+                format.device_name, format.mode, format.sample_rate
+            ));
+            self.refresh_prime_after_output_change();
         }
     }
 
     pub fn move_active_list(&mut self, delta: isize) {
+        self.hitboxes.invalidate();
         match self.active_tab {
             SourceTab::Local => self.move_selection(delta),
-            SourceTab::YouTube => {
-                if !self.yt_items.is_empty() {
-                    let max_i = self.yt_items.len() - 1;
-                    self.yt_selected =
-                        (self.yt_selected as isize + delta).clamp(0, max_i as isize) as usize;
-                }
-            }
+            SourceTab::YouTube => self.ytm_move_grid(0, delta),
             SourceTab::Radio => {
                 if !self.radio_stations.is_empty() {
                     let max_i = self.radio_stations.len() - 1;
@@ -1146,15 +984,12 @@ impl App {
         match self.active_tab {
             SourceTab::Local => {
                 let idx = self.list_scroll + row;
-                self.play_track_at_visible_index(idx);
-            }
-            SourceTab::YouTube => {
-                let idx = self.yt_scroll + row;
-                if idx < self.yt_items.len() {
-                    self.yt_selected = idx;
-                    self.play_current_tab_selection();
+                if idx < self.local_rows.len() {
+                    self.selected_idx = idx;
+                    self.play_selected();
                 }
             }
+            SourceTab::YouTube => {}
             SourceTab::Radio => {
                 let idx = self.radio_scroll + row;
                 if idx < self.radio_stations.len() {
@@ -1165,10 +1000,16 @@ impl App {
         }
     }
 
-    pub fn shutdown(&mut self) {
+    pub fn toggle_icon_set(&mut self) {
+        self.config.icon_set = self.config.icon_set.toggle();
+        self.persist_config();
+    }
+
+    pub fn shutdown(&mut self) -> Option<&str> {
         self.scan_cancel.store(true, Ordering::Relaxed);
-        save_config(&self.config);
+        self.persist_config();
         self.audio.shutdown();
+        self.config_save_error.as_deref()
     }
 }
 
@@ -1176,4 +1017,194 @@ fn hash_str(s: &str) -> TrackId {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.hash(&mut h);
     h.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::fft::FFT_SIZE;
+    use crate::core::types::{AnalysisConsumer, GlyphPalette, OutputFormatInfo};
+    use ringbuf::traits::{Producer, Split};
+    use std::fs;
+
+    struct TestConfigFile(PathBuf);
+
+    impl TestConfigFile {
+        fn create(config: &AppConfig) -> Self {
+            let time = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap();
+            let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target");
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(format!(
+                "device-config-{}-{}.json",
+                std::process::id(),
+                time.as_nanos()
+            ));
+            fs::write(&path, serde_json::to_vec(config).unwrap()).unwrap();
+            Self(path)
+        }
+
+        fn read(&self) -> AppConfig {
+            serde_json::from_slice(&fs::read(&self.0).unwrap()).unwrap()
+        }
+    }
+
+    impl Drop for TestConfigFile {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+            let _ = fs::remove_file(self.0.with_extension("lock"));
+        }
+    }
+
+    fn output(name: &str, sample_rate: u32, mode: OutputMode) -> OutputFormatInfo {
+        OutputFormatInfo {
+            device_name: name.into(),
+            sample_rate,
+            channels: 2,
+            mode,
+        }
+    }
+
+    fn analysis_tone(rate: u32) -> AnalysisConsumer {
+        let (mut producer, consumer) = ringbuf::HeapRb::new(FFT_SIZE).split();
+        for index in 0..FFT_SIZE {
+            let sample = (std::f32::consts::TAU * 1300.0 * index as f32 / rate as f32).sin() * 0.6;
+            producer.try_push((sample, sample)).unwrap();
+        }
+        consumer
+    }
+
+    #[test]
+    fn zen_hands_defaults_off_and_persists_both_toggle_states() {
+        let config: AppConfig = serde_json::from_str(r#"{"glyph_palette":"HalfBlock"}"#).unwrap();
+        assert!(!config.zen_hands);
+        assert_eq!(config.glyph_palette, GlyphPalette::HalfBlock);
+        let file = TestConfigFile::create(&config);
+        let (mut app, _, _) = App::for_test(config);
+        app.test_config = ConfigTestTarget::File(file.0.clone());
+        app.view_mode = PlayerView::CoverLyrics;
+        app.toggle_zen_hands();
+        let saved = file.read();
+        assert!(saved.zen_hands);
+        assert_eq!(saved.glyph_palette, GlyphPalette::HalfBlock);
+        let (restored, _, _) = App::for_test(saved);
+        assert!(restored.zen_hands);
+        app.toggle_zen_hands();
+        assert!(!file.read().zen_hands);
+    }
+
+    #[test]
+    fn only_a_matching_confirmation_persists_actual_device_and_mode_and_reattaches_fft() {
+        let mut config = AppConfig::default();
+        config.audio_device = Some("Previous".into());
+        let file = TestConfigFile::create(&config);
+        let (mut app, commands, events) = App::for_test(config.clone());
+        app.test_config = ConfigTestTarget::File(file.0.clone());
+        app.audio.set_test_state(TransportState::Playing);
+
+        app.apply_selected_device(Some("Requested".into()));
+        let AudioCommand::SetDevice { request_id, .. } = commands.try_recv().unwrap() else {
+            panic!("expected SetDevice")
+        };
+        assert_eq!(file.read(), config);
+
+        let actual = output("Opened", 96_000, OutputMode::Exclusive);
+        events
+            .send(AudioEvent::DeviceConfirmed {
+                request_id: request_id + 1,
+                format: actual.clone(),
+                analysis: analysis_tone(actual.sample_rate),
+            })
+            .unwrap();
+        app.tick(0.1);
+        assert!(app.pending_device.is_some());
+        assert_eq!(file.read(), config);
+        assert_eq!(app.analyzer.frame().energy, 0.0);
+
+        events
+            .send(AudioEvent::DeviceConfirmed {
+                request_id,
+                format: actual.clone(),
+                analysis: analysis_tone(actual.sample_rate),
+            })
+            .unwrap();
+        app.tick(0.1);
+        assert!(app.pending_device.is_none());
+        assert!(app.analyzer.frame().energy > 0.01);
+        let mut expected =
+            AudioAnalyzer::new(analysis_tone(actual.sample_rate), actual.sample_rate);
+        assert_eq!(app.analyzer.frame().bands, expected.update(0.1, true).bands);
+        assert_eq!(file.read().audio_device.as_deref(), Some("Opened"));
+        assert_eq!(file.read().output_mode, OutputMode::Exclusive);
+        assert_eq!(
+            app.snapshot.output_format.as_ref().unwrap().sample_rate,
+            96_000
+        );
+        assert!(matches!(
+            commands.try_recv().unwrap(),
+            AudioCommand::PrimeNext { .. }
+        ));
+
+        let confirmed = file.read();
+        app.apply_selected_device(Some("Failed".into()));
+        let AudioCommand::SetDevice {
+            request_id, mode, ..
+        } = commands.try_recv().unwrap()
+        else {
+            panic!("expected SetDevice")
+        };
+        assert_eq!(mode, OutputMode::Exclusive);
+        events
+            .send(AudioEvent::DeviceFailed {
+                request_id,
+                active: Some(actual),
+                analysis: None,
+                message: "устройство занято".into(),
+            })
+            .unwrap();
+        app.tick(0.03);
+        assert!(app.pending_device.is_none());
+        assert_eq!(file.read(), confirmed);
+        assert_eq!(app.config, confirmed);
+        let active = app.snapshot.output_format.as_ref().unwrap();
+        assert_eq!(active.device_name, "Opened");
+        assert_eq!(active.mode, OutputMode::Exclusive);
+        assert!(
+            app.status_msg
+                .as_ref()
+                .unwrap()
+                .0
+                .contains("устройство занято")
+        );
+    }
+
+    #[test]
+    fn confirmed_system_default_keeps_following_the_default_device() {
+        let mut config = AppConfig::default();
+        config.audio_device = Some("Previous".into());
+        let (mut app, commands, events) = App::for_test(config);
+        app.apply_selected_device(None);
+        let AudioCommand::SetDevice {
+            request_id,
+            device_name: None,
+            ..
+        } = commands.try_recv().unwrap()
+        else {
+            panic!("expected system default request")
+        };
+        events
+            .send(AudioEvent::DeviceConfirmed {
+                request_id,
+                format: output("Current default", 48_000, OutputMode::Shared),
+                analysis: analysis_tone(48_000),
+            })
+            .unwrap();
+        app.tick(0.03);
+        assert_eq!(app.saved_config.audio_device, None);
+        assert_eq!(
+            app.snapshot.output_format.unwrap().device_name,
+            "Current default"
+        );
+    }
 }

@@ -1,0 +1,33 @@
+{
+  "contents": {
+    "tabbedSearchResultsRenderer": { "tabs": [{ "tabRenderer": { "content": {
+      "sectionListRenderer": { "contents": [
+        { "itemSectionRenderer": { "contents": [
+          { "musicCardShelfRenderer": {
+            "header": { "musicCardShelfHeaderBasicRenderer": { "title": { "simpleText": "Top result" } } },
+            "title": { "runs": [{ "text": "Night Drive" }] },
+            "subtitle": { "simpleText": "Song • Artist A • 3:27" },
+            "thumbnail": { "musicThumbnailRenderer": { "thumbnail": { "thumbnails": [
+              { "url": "https://example.test/cover-small" },
+              { "url": "https://example.test/cover" }
+            ] } } },
+            "buttons": [{ "buttonRenderer": { "command": {
+              "watchEndpoint": { "videoId": "SampleID001" }
+            } } }],
+            "contents": [
+              { "messageRenderer": { "text": { "simpleText": "More results" } } },
+              { "musicTwoRowItemRenderer": {
+                "title": { "simpleText": "Night Mix" },
+                "navigationEndpoint": { "watchPlaylistEndpoint": { "playlistId": "PLnight" } }
+              } }
+            ]
+          } },
+          { "musicResponsiveListItemRenderer": {
+            "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREnight" } },
+            "flexColumns": [{ "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Night Album" }] } } }]
+          } }
+        ] } }
+      ] }
+    } } }] }
+  }
+}

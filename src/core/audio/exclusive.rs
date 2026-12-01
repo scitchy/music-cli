@@ -7,9 +7,7 @@ use ringbuf::{HeapCons, HeapProd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
-use wasapi::{
-    DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat, initialize_mta,
-};
+use wasapi::{DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat, initialize_mta};
 
 pub struct ExclusiveOutput {
     stop_flag: Arc<AtomicBool>,
@@ -168,15 +166,19 @@ impl ExclusiveOutput {
                                 raw_buf[off + 4..off + 8].copy_from_slice(&r.to_le_bytes());
                             }
                         } else if bits == 32 {
-                            let li = ((l * 8_388_607.0).clamp(-8_388_608.0, 8_388_607.0) as i32) << 8;
-                            let ri = ((r * 8_388_607.0).clamp(-8_388_608.0, 8_388_607.0) as i32) << 8;
+                            let li =
+                                ((l * 8_388_607.0).clamp(-8_388_608.0, 8_388_607.0) as i32) << 8;
+                            let ri =
+                                ((r * 8_388_607.0).clamp(-8_388_608.0, 8_388_607.0) as i32) << 8;
                             raw_buf[off..off + 4].copy_from_slice(&li.to_le_bytes());
                             if channels >= 2 {
                                 raw_buf[off + 4..off + 8].copy_from_slice(&ri.to_le_bytes());
                             }
                         } else if bits == 16 {
-                            let li = (l * i16::MAX as f32).clamp(i16::MIN as f32, i16::MAX as f32) as i16;
-                            let ri = (r * i16::MAX as f32).clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+                            let li = (l * i16::MAX as f32).clamp(i16::MIN as f32, i16::MAX as f32)
+                                as i16;
+                            let ri = (r * i16::MAX as f32).clamp(i16::MIN as f32, i16::MAX as f32)
+                                as i16;
                             raw_buf[off..off + 2].copy_from_slice(&li.to_le_bytes());
                             if channels >= 2 {
                                 raw_buf[off + 2..off + 4].copy_from_slice(&ri.to_le_bytes());
@@ -223,17 +225,17 @@ impl Drop for ExclusiveOutput {
 
 fn find_wasapi_device(name: Option<&str>) -> Result<wasapi::Device, String> {
     let enumerator = DeviceEnumerator::new().map_err(|e| format!("WASAPI enumerator: {e}"))?;
-    if let Some(target) = name
-        && let Ok(coll) = enumerator.get_device_collection(Direction::Render)
-        && let Ok(count) = coll.get_nbr_devices()
-    {
-        for i in 0..count {
-            if let Ok(dev) = coll.get_device_at_index(i)
-                && dev.get_friendlyname().ok().as_deref() == Some(target)
-            {
-                return Ok(dev);
-            }
-        }
+    if let Some(target) = name {
+        let collection = enumerator
+            .get_device_collection(Direction::Render)
+            .map_err(|error| format!("WASAPI: {error}"))?;
+        let count = collection
+            .get_nbr_devices()
+            .map_err(|error| format!("WASAPI: {error}"))?;
+        return (0..count)
+            .filter_map(|index| collection.get_device_at_index(index).ok())
+            .find(|dev| dev.get_friendlyname().ok().as_deref() == Some(target))
+            .ok_or_else(|| format!("Аудиоустройство «{target}» не найдено"));
     }
     enumerator
         .get_default_device(Direction::Render)
@@ -277,11 +279,13 @@ fn pull_stereo_frame(
         }
         match cons.try_pop() {
             Some(b) => {
-                if b.generation != active_gen {
+                if b.generation != active_gen || !shared.accept_block(&b) {
                     continue;
                 }
                 if b.is_track_end {
-                    shared.ended_generation.store(b.generation, Ordering::Release);
+                    shared
+                        .ended_generation
+                        .store(b.generation, Ordering::Release);
                     return (0.0, 0.0);
                 }
                 shared.current_track_id.store(b.track_id, Ordering::Relaxed);
@@ -301,12 +305,65 @@ fn pull_stereo_frame(
 
     if let Some(b) = current_block.as_ref() {
         let idx = *block_idx * 2;
-        let l = (b.samples[idx] * *smoothed_gain).clamp(-1.0, 1.0);
-        let r = (b.samples[idx + 1] * *smoothed_gain).clamp(-1.0, 1.0);
+        let (l, r) = (b.samples[idx], b.samples[idx + 1]);
         *block_idx += 1;
         let _ = analysis_prod.try_push((l, r));
-        (l, r)
+        (
+            (l * *smoothed_gain).clamp(-1.0, 1.0),
+            (r * *smoothed_gain).clamp(-1.0, 1.0),
+        )
     } else {
         (0.0, 0.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::audio::BLOCK_FRAMES;
+    use crate::core::fft::{AudioAnalyzer, FFT_SIZE};
+    use ringbuf::{HeapRb, traits::Split};
+
+    #[test]
+    fn exclusive_output_taps_pcm_before_gain() {
+        let (mut output, mut cons) = HeapRb::new(FFT_SIZE / BLOCK_FRAMES).split();
+        let (mut analysis, reader) = HeapRb::new(FFT_SIZE).split();
+        let shared = OutputSharedState::new(0.1);
+        shared.paused.store(false, Ordering::Release);
+        for start in (0..FFT_SIZE).step_by(BLOCK_FRAMES) {
+            let mut block = PcmBlock {
+                valid_frames: BLOCK_FRAMES,
+                ..PcmBlock::default()
+            };
+            for (index, stereo) in block.samples.chunks_exact_mut(2).enumerate() {
+                let phase = (start + index) as f32 * std::f32::consts::TAU / 48.0;
+                let sample = 0.02 * phase.sin();
+                stereo.copy_from_slice(&[sample, sample]);
+            }
+            assert!(output.try_push(block).is_ok());
+        }
+        let (mut block, mut index, mut gain) = (None, 0, 0.0);
+        let mut loudest: f32 = 0.0;
+        for _ in 0..FFT_SIZE {
+            let (left, _) = pull_stereo_frame(
+                &mut cons,
+                &mut analysis,
+                &shared,
+                &mut block,
+                &mut index,
+                &mut gain,
+                1.0,
+            );
+            loudest = loudest.max(left.abs());
+        }
+        assert!(loudest > 0.0 && loudest < 0.001);
+        let mut analyzer = AudioAnalyzer::new(reader, 48_000);
+        assert!(
+            analyzer
+                .update(0.05, true)
+                .bands
+                .iter()
+                .any(|level| *level > 0.1)
+        );
     }
 }

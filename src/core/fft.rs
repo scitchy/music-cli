@@ -37,6 +37,7 @@ pub struct AudioAnalyzer {
     ring_r: [f32; FFT_SIZE],
     write_pos: usize,
     hann: [f32; FFT_SIZE],
+    norm: f32,
     fft: Arc<dyn rustfft::Fft<f32>>,
     buf_l: Vec<Complex<f32>>,
     buf_r: Vec<Complex<f32>>,
@@ -66,6 +67,7 @@ impl AudioAnalyzer {
             ring_l: [0.0; FFT_SIZE],
             ring_r: [0.0; FFT_SIZE],
             write_pos: 0,
+            norm: 2.0 / hann.iter().sum::<f32>(),
             hann,
             fft,
             buf_l: vec![Complex::new(0.0, 0.0); FFT_SIZE],
@@ -90,7 +92,11 @@ impl AudioAnalyzer {
             received += 1;
         }
 
-        if !active || (received == 0 && self.frame.energy < 0.001) {
+        if !active || received == 0 {
+            if !active {
+                self.ring_l.fill(0.0);
+                self.ring_r.fill(0.0);
+            }
             let decay = (-dt_secs * 10.0).exp();
             for i in 0..NUM_BANDS {
                 self.frame.bands[i] *= decay;
@@ -113,10 +119,12 @@ impl AudioAnalyzer {
             self.buf_r[i] = Complex::new(self.ring_r[idx] * w, 0.0);
         }
 
-        self.fft.process_with_scratch(&mut self.buf_l, &mut self.scratch);
-        self.fft.process_with_scratch(&mut self.buf_r, &mut self.scratch);
+        self.fft
+            .process_with_scratch(&mut self.buf_l, &mut self.scratch);
+        self.fft
+            .process_with_scratch(&mut self.buf_r, &mut self.scratch);
 
-        let norm = 2.0 / FFT_SIZE as f32;
+        let norm = self.norm;
         let attack = 1.0 - (-dt_secs / 0.025).exp();
         let release = 1.0 - (-dt_secs / 0.16).exp();
         let peak_drop = dt_secs * 0.65;
@@ -132,10 +140,10 @@ impl AudioAnalyzer {
                 sum_pow += (pl + pr) * 0.5;
             }
             let mag = (sum_pow / count).sqrt() * norm;
-            // Perceptual dB scaling (-58 dB .. -4 dB -> 0.0 .. 1.0) + mild high-freq tilt
+            // Perceptual dB scaling (-60 dB .. -4 dB) with a mild high-frequency tilt.
             let tilt = 1.0 + (b as f32 / NUM_BANDS as f32) * 1.4;
             let db = 20.0 * (mag * tilt + 1e-6).log10();
-            let level = ((db + 56.0) / 52.0).clamp(0.0, 1.0);
+            let level = ((db + 60.0) / 56.0).clamp(0.0, 1.0);
 
             let prev = self.frame.bands[b];
             let alpha = if level > prev { attack } else { release };
@@ -194,6 +202,11 @@ impl AudioAnalyzer {
         &self.frame
     }
 
+    #[cfg(test)]
+    pub(crate) fn frame_mut(&mut self) -> &mut AnalysisFrame {
+        &mut self.frame
+    }
+
     pub fn frame(&self) -> &AnalysisFrame {
         &self.frame
     }
@@ -215,7 +228,9 @@ fn compute_log_bands(sample_rate: f32, fft_size: usize) -> [(usize, usize); NUM_
         let t1 = (b + 1) as f32 / NUM_BANDS as f32;
         let f0 = (log_min + (log_max - log_min) * t0).exp();
         let f1 = (log_min + (log_max - log_min) * t1).exp();
-        let lo = ((f0 / bin_hz).floor() as usize).max(prev_hi).min(max_bin - 1);
+        let lo = ((f0 / bin_hz).floor() as usize)
+            .max(prev_hi)
+            .min(max_bin - 1);
         let hi = ((f1 / bin_hz).ceil() as usize).max(lo + 1).min(max_bin);
         ranges[b] = (lo, hi);
         prev_hi = lo.max(1);
@@ -242,7 +257,11 @@ mod tests {
             let _ = prod.try_push((s, s));
         }
         let f60 = analyzer.update(0.05, true).clone();
-        assert!(f60.bass > 0.35, "Expected strong 60 Hz bass, got {}", f60.bass);
+        assert!(
+            f60.bass > 0.35,
+            "Expected strong 60 Hz bass, got {}",
+            f60.bass
+        );
 
         // Feed 1 kHz sine wave -> mid band should peak higher than top band
         for i in 0..FFT_SIZE {

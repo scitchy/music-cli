@@ -1,6 +1,8 @@
 use crate::app::App;
-use crate::core::types::{RepeatMode, TransportState, VisualizerMode, format_time_ms};
-use crate::ui::art_widget::{AsciiFrameWidget, FullscreenTowersWidget};
+use crate::core::types::{RepeatMode, TransportState, format_time_ms};
+use crate::ui::cover_pane;
+use crate::ui::hitboxes::HitAction;
+use crate::ui::icons::{ControlIcons, cells};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -8,125 +10,32 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
-    let show_bars = app.config.visualizer_mode == VisualizerMode::Bars;
-    let viz_h = if show_bars && area.height >= 20 {
-        4
-    } else if show_bars {
-        2
-    } else {
-        0
-    };
-
+    let buttons = cover_pane::mode_buttons(app, "Tab:вид".into());
+    let modes_height = cover_pane::mode_bar_height(&buttons, area.width);
+    let spacer = u16::from(area.height >= 24);
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1),     // Subtle mode bar: v:диск · g:ascii · e:eq
-            Constraint::Min(8),        // ASCII cover art (+ optional orbit rays)
-            Constraint::Length(viz_h), // EQ bars under cover when e:eq
-            Constraint::Length(1),     // Spacer
-            Constraint::Length(1),     // Artist
-            Constraint::Length(1),     // Title + quality badge
-            Constraint::Length(1),     // Spacer
-            Constraint::Length(1),     // Transport controls: -10  |◀  ▶/||  ▶|  +10
-            Constraint::Length(1),     // Spacer
-            Constraint::Length(1),     // Aux icons: ⇄  ↻  ♪ 85%
-            Constraint::Length(1),     // Spacer
-            Constraint::Length(1),     // Progress bar: 0:00 ━━●━━ 1:50
-            Constraint::Length(1),     // Bottom breathing space
+            Constraint::Length(modes_height), // View and art controls
+            Constraint::Min(8),               // ASCII cover art (+ optional orbit rays)
+            Constraint::Length(spacer),       // Spacer
+            Constraint::Length(1),            // Artist
+            Constraint::Length(1),            // Title + quality badge
+            Constraint::Length(spacer),       // Spacer
+            Constraint::Length(1),            // Transport controls: -10  |◀  ▶/||  ▶|  +10
+            Constraint::Length(spacer),       // Spacer
+            Constraint::Length(1),            // Shuffle, repeat, volume
+            Constraint::Length(spacer),       // Spacer
+            Constraint::Length(1),            // Progress bar: 0:00 ━━●━━ 1:50
+            Constraint::Length(1),            // Bottom breathing space
         ])
         .split(area);
 
-    draw_mode_bar(frame, app, chunks[0]);
-    draw_cover(frame, app, chunks[1]);
-    if viz_h > 0 {
-        let (c1, c2) = app.cover.accent_rgb();
-        frame.render_widget(
-            FullscreenTowersWidget {
-                analysis: app.analyzer.frame(),
-                accent1: c1,
-                accent2: c2,
-            },
-            chunks[2],
-        );
-    }
-    draw_track_info(frame, app, chunks[4], chunks[5]);
-    draw_controls(frame, app, chunks[7], chunks[9]);
-    draw_progress(frame, app, chunks[11]);
-}
-
-fn draw_mode_bar(frame: &mut Frame, app: &mut App, area: Rect) {
-    let cov_txt = format!("v:{}", app.config.cover_mode.label());
-    let gly_txt = format!("g:{}", app.config.glyph_palette.label());
-    let viz_txt = format!("e:{}", app.config.visualizer_mode.label());
-
-    let w1 = cov_txt.chars().count() as u16 + 2;
-    let w2 = gly_txt.chars().count() as u16 + 2;
-    let w3 = viz_txt.chars().count() as u16 + 2;
-    let total = w1 + 1 + w2 + 1 + w3;
-    let pad = area.width.saturating_sub(total) / 2;
-
-    let row = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Length(pad),
-            Constraint::Length(w1),
-            Constraint::Length(1),
-            Constraint::Length(w2),
-            Constraint::Length(1),
-            Constraint::Length(w3),
-            Constraint::Min(0),
-        ])
-        .split(area);
-
-    app.hitboxes.btn_cover_mode = row[1];
-    app.hitboxes.btn_glyph_mode = row[3];
-    app.hitboxes.btn_viz_mode = row[5];
-
-    let style = Style::default().fg(Color::Rgb(95, 104, 120));
-    let sep = Style::default().fg(Color::Rgb(55, 62, 74));
-
-    frame.render_widget(
-        Paragraph::new(cov_txt).style(style).alignment(Alignment::Center),
-        row[1],
-    );
-    frame.render_widget(Paragraph::new("·").style(sep), row[2]);
-    frame.render_widget(
-        Paragraph::new(gly_txt).style(style).alignment(Alignment::Center),
-        row[3],
-    );
-    frame.render_widget(Paragraph::new("·").style(sep), row[4]);
-    frame.render_widget(
-        Paragraph::new(viz_txt).style(style).alignment(Alignment::Center),
-        row[5],
-    );
-}
-
-fn draw_cover(frame: &mut Frame, app: &mut App, area: Rect) {
-    if area.width < 6 || area.height < 4 {
-        return;
-    }
-    let analysis = app.analyzer.frame();
-    let orbit_bands = if app.config.visualizer_mode == VisualizerMode::Orbit {
-        Some(&analysis.bands)
-    } else {
-        None
-    };
-
-    app.cover.render(
-        area.width as usize,
-        area.height as usize,
-        app.config.cover_mode,
-        app.config.glyph_palette,
-        analysis.bass,
-        orbit_bands,
-    );
-
-    frame.render_widget(
-        AsciiFrameWidget {
-            frame: &app.cover.frame,
-        },
-        area,
-    );
+    cover_pane::draw_mode_bar(frame, app, chunks[0], &buttons);
+    cover_pane::draw(frame, app, chunks[1]);
+    draw_track_info(frame, app, chunks[3], chunks[4]);
+    draw_controls(frame, app, chunks[6], chunks[8]);
+    draw_progress(frame, app, chunks[10]);
 }
 
 fn draw_track_info(frame: &mut Frame, app: &App, artist_area: Rect, title_area: Rect) {
@@ -164,15 +73,17 @@ fn draw_track_info(frame: &mut Frame, app: &App, artist_area: Rect, title_area: 
 }
 
 fn draw_controls(frame: &mut Frame, app: &mut App, btn_area: Rect, aux_area: Rect) {
+    let icons = ControlIcons::for_set(app.config.icon_set);
     let is_playing = app.snapshot.state == TransportState::Playing;
-    let play_glyph = if is_playing { "||" } else { "▶" };
+    let play_glyph = if is_playing { "||" } else { icons.play };
 
     // Clean borderless CLI controls, evenly spaced and centered
-    let w_seek: u16 = 5;
-    let w_step: u16 = 4;
-    let w_play: u16 = 4;
+    let w_seek = cells("-10") + 2;
+    let w_prev = cells(icons.previous) + 2;
+    let w_next = cells(icons.next) + 2;
+    let w_play = cells(icons.play).max(cells("||")) + 2;
     let gap: u16 = 2;
-    let total_w = w_seek + gap + w_step + gap + w_play + gap + w_step + gap + w_seek;
+    let total_w = 2 * w_seek + w_prev + w_play + w_next + 4 * gap;
     let left_pad = btn_area.width.saturating_sub(total_w) / 2;
 
     let btns = Layout::default()
@@ -181,22 +92,22 @@ fn draw_controls(frame: &mut Frame, app: &mut App, btn_area: Rect, aux_area: Rec
             Constraint::Length(left_pad),
             Constraint::Length(w_seek), // -10
             Constraint::Length(gap),
-            Constraint::Length(w_step), // |◀
+            Constraint::Length(w_prev), // |◀
             Constraint::Length(gap),
             Constraint::Length(w_play), // ▶ / ||
             Constraint::Length(gap),
-            Constraint::Length(w_step), // ▶|
+            Constraint::Length(w_next), // ▶|
             Constraint::Length(gap),
             Constraint::Length(w_seek), // +10
             Constraint::Min(0),
         ])
         .split(btn_area);
 
-    app.hitboxes.btn_back10 = btns[1];
-    app.hitboxes.btn_prev = btns[3];
-    app.hitboxes.btn_play = btns[5];
-    app.hitboxes.btn_next = btns[7];
-    app.hitboxes.btn_fwd10 = btns[9];
+    app.hitboxes.add(btns[1], HitAction::Back10);
+    app.hitboxes.add(btns[3], HitAction::Previous);
+    app.hitboxes.add(btns[5], HitAction::PlayPause);
+    app.hitboxes.add(btns[7], HitAction::Next);
+    app.hitboxes.add(btns[9], HitAction::Forward10);
 
     let normal = Style::default().fg(Color::Rgb(185, 195, 210));
     let primary = Style::default()
@@ -204,11 +115,15 @@ fn draw_controls(frame: &mut Frame, app: &mut App, btn_area: Rect, aux_area: Rec
         .add_modifier(Modifier::BOLD);
 
     frame.render_widget(
-        Paragraph::new("-10").style(normal).alignment(Alignment::Center),
+        Paragraph::new("-10")
+            .style(normal)
+            .alignment(Alignment::Center),
         btns[1],
     );
     frame.render_widget(
-        Paragraph::new("|◀").style(normal).alignment(Alignment::Center),
+        Paragraph::new(icons.previous)
+            .style(normal)
+            .alignment(Alignment::Center),
         btns[3],
     );
     frame.render_widget(
@@ -218,22 +133,34 @@ fn draw_controls(frame: &mut Frame, app: &mut App, btn_area: Rect, aux_area: Rec
         btns[5],
     );
     frame.render_widget(
-        Paragraph::new("▶|").style(normal).alignment(Alignment::Center),
+        Paragraph::new(icons.next)
+            .style(normal)
+            .alignment(Alignment::Center),
         btns[7],
     );
     frame.render_widget(
-        Paragraph::new("+10").style(normal).alignment(Alignment::Center),
+        Paragraph::new("+10")
+            .style(normal)
+            .alignment(Alignment::Center),
         btns[9],
     );
 
-    // Centered minimal icon row: ⇄   ↻   ♪ 85%
-    let vol_pct = (app.config.volume * 100.0).round() as u32;
-    let vol_txt = format!("♪ {vol_pct}%");
-    let shuf_w: u16 = 3;
-    let rep_w: u16 = 3;
-    let vol_w: u16 = 7;
-    let aux_gap: u16 = 3;
-    let aux_total = shuf_w + aux_gap + rep_w + aux_gap + vol_w;
+    draw_aux_controls(frame, app, aux_area, &icons);
+}
+
+const AUX_GAP: u16 = 2;
+
+pub fn aux_controls_width(icons: &ControlIcons) -> u16 {
+    icons.aux_widths().into_iter().sum::<u16>() + 2 * AUX_GAP
+}
+
+pub fn draw_aux_controls(frame: &mut Frame, app: &mut App, aux_area: Rect, icons: &ControlIcons) {
+    let aux_total = aux_controls_width(icons);
+    if aux_area.width < aux_total || aux_area.height == 0 {
+        return;
+    }
+    let vol_pct = (app.config.volume.clamp(0.0, 1.0) * 100.0).round() as u32;
+    let [shuf_w, rep_w, vol_w] = icons.aux_widths();
     let aux_pad = aux_area.width.saturating_sub(aux_total) / 2;
 
     let aux = Layout::default()
@@ -241,17 +168,17 @@ fn draw_controls(frame: &mut Frame, app: &mut App, btn_area: Rect, aux_area: Rec
         .constraints([
             Constraint::Length(aux_pad),
             Constraint::Length(shuf_w),
-            Constraint::Length(aux_gap),
+            Constraint::Length(AUX_GAP),
             Constraint::Length(rep_w),
-            Constraint::Length(aux_gap),
+            Constraint::Length(AUX_GAP),
             Constraint::Length(vol_w),
             Constraint::Min(0),
         ])
         .split(aux_area);
 
-    app.hitboxes.btn_shuffle = aux[1];
-    app.hitboxes.btn_repeat = aux[3];
-    app.hitboxes.btn_vol = aux[5];
+    app.hitboxes.add(aux[1], HitAction::Shuffle);
+    app.hitboxes.add(aux[3], HitAction::Repeat);
+    app.hitboxes.add(aux[5], HitAction::Volume);
 
     let dim = Style::default().fg(Color::Rgb(85, 92, 108));
     let active = Style::default()
@@ -259,26 +186,26 @@ fn draw_controls(frame: &mut Frame, app: &mut App, btn_area: Rect, aux_area: Rec
         .add_modifier(Modifier::BOLD);
 
     let shuf_style = if app.config.shuffle { active } else { dim };
-    let (rep_icon, rep_style) = match app.config.repeat {
-        RepeatMode::Off => ("↻", dim),
-        RepeatMode::All => ("↻", active),
-        RepeatMode::One => ("↻1", active),
+    let rep_style = if app.config.repeat == RepeatMode::Off {
+        dim
+    } else {
+        active
     };
 
     frame.render_widget(
-        Paragraph::new("⇄")
+        Paragraph::new(icons.shuffle(app.config.shuffle))
             .style(shuf_style)
             .alignment(Alignment::Center),
         aux[1],
     );
     frame.render_widget(
-        Paragraph::new(rep_icon)
+        Paragraph::new(icons.repeat(app.config.repeat))
             .style(rep_style)
             .alignment(Alignment::Center),
         aux[3],
     );
     frame.render_widget(
-        Paragraph::new(vol_txt)
+        Paragraph::new(icons.volume(vol_pct))
             .style(Style::default().fg(Color::Rgb(150, 160, 178)))
             .alignment(Alignment::Center),
         aux[5],
@@ -291,8 +218,8 @@ fn draw_progress(frame: &mut Frame, app: &mut App, area: Rect) {
     let left_txt = format!("{} ", format_time_ms(pos_ms));
     let right_txt = format!(" {}", format_time_ms(dur_ms));
 
-    let lw = left_txt.len() as u16;
-    let rw = right_txt.len() as u16;
+    let lw = cells(&left_txt);
+    let rw = cells(&right_txt);
     let chunks = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
@@ -302,7 +229,7 @@ fn draw_progress(frame: &mut Frame, app: &mut App, area: Rect) {
         ])
         .split(area);
 
-    app.hitboxes.progress_bar = chunks[1];
+    app.hitboxes.add(chunks[1], HitAction::Progress);
 
     let time_style = Style::default().fg(Color::Rgb(125, 135, 152));
     frame.render_widget(Paragraph::new(left_txt).style(time_style), chunks[0]);

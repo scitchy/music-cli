@@ -1,0 +1,20 @@
+{
+  "contents": { "twoColumnBrowseResultsRenderer": {
+    "tabs": [{ "tabRenderer": { "content": { "sectionListRenderer": { "contents": [
+      { "musicResponsiveHeaderRenderer": { "title": { "runs": [{ "text": "Album A" }] } } }
+    ]}}}}],
+    "secondaryContents": { "sectionListRenderer": { "contents": [
+      { "musicShelfRenderer": { "contents": [
+        { "musicResponsiveListItemRenderer": {
+          "playlistItemData": { "videoId": "SampleID001" },
+          "flexColumns": [
+            { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Track A" }] } } }
+          ],
+          "fixedColumns": [
+            { "musicResponsiveListItemFixedColumnRenderer": { "text": { "runs": [{ "text": "2:03" }] } } }
+          ]
+        }}
+      ]}}
+    ]}}
+  }}
+}

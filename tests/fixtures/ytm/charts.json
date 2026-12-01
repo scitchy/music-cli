@@ -1,0 +1,14 @@
+{
+  "header": { "musicHeaderRenderer": { "title": { "runs": [{ "text": "Charts" }] } } },
+  "contents": { "sectionListRenderer": { "contents": [
+    { "musicCarouselShelfRenderer": {
+      "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [{ "text": "Top songs" }] } } },
+      "contents": [
+        { "musicTwoRowItemRenderer": {
+          "title": { "runs": [{ "text": "Chart track" }] },
+          "navigationEndpoint": { "watchEndpoint": { "videoId": "SampleID002" } }
+        }}
+      ]
+    }}
+  ]}}
+}

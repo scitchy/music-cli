@@ -1,0 +1,29 @@
+{
+  "contents": { "singleColumnBrowseResultsRenderer": { "tabs": [
+    { "tabRenderer": { "content": { "sectionListRenderer": {
+      "header": { "chipCloudRenderer": { "chips": [
+        { "chipCloudChipRenderer": {
+          "text": { "runs": [{ "text": "Focus" }] },
+          "navigationEndpoint": { "browseEndpoint": { "browseId": "FEmusic_home", "params": "anon_focus" } }
+        }}
+      ]}},
+      "contents": [
+        { "gridRenderer": { "items": [
+          { "musicNavigationButtonRenderer": {
+            "buttonText": { "runs": [{ "text": "Charts" }] },
+            "clickCommand": { "browseEndpoint": { "browseId": "FEmusic_charts", "params": "anon_charts" } }
+          }}
+        ]}},
+        { "musicCarouselShelfRenderer": {
+          "header": { "musicCarouselShelfBasicHeaderRenderer": { "title": { "runs": [{ "text": "New releases" }] } } },
+          "contents": [
+            { "musicTwoRowItemRenderer": {
+              "title": { "runs": [{ "text": "Public playlist" }] },
+              "navigationEndpoint": { "watchPlaylistEndpoint": { "playlistId": "PLanon" } }
+            }}
+          ]
+        }}
+      ]
+    }}}}
+  ]}}
+}

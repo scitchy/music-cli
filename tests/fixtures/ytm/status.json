@@ -1,0 +1,5 @@
+{
+  "empty": { "contents": { "sectionListRenderer": { "contents": [{ "musicMessageRenderer": { "text": "No results" } }] } } },
+  "denied": { "alerts": [{ "alertRenderer": { "type": "ERROR", "text": { "simpleText": "Unavailable" } } }] },
+  "changed": { "contents": { "futureRenderer": { "items": [] } } }
+}

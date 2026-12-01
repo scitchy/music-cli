@@ -1,0 +1,34 @@
+{
+  "contents": {
+    "tabbedSearchResultsRenderer": { "tabs": [{ "tabRenderer": { "content": {
+      "sectionListRenderer": { "contents": [
+        { "musicShelfRenderer": {
+          "title": { "runs": [{ "text": "Songs" }] },
+          "contents": [
+            { "musicResponsiveListItemRenderer": {
+              "playlistItemData": { "videoId": "SampleID001" },
+              "flexColumns": [
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Track A" }] } } },
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [
+                  { "text": "Song" }, { "text": " • " }, { "text": "Artist A" }, { "text": " • " }, { "text": "3:27" }
+                ] } } }
+              ],
+              "menu": { "menuRenderer": { "items": [{ "menuNavigationItemRenderer": {
+                "icon": { "iconType": "MIX" },
+                "navigationEndpoint": { "watchEndpoint": { "playlistId": "RDAMVMSampleID001", "params": "anon_radio" } }
+              } }] } }
+            }},
+            { "futureCardRenderer": { "title": "Ignored", "videoId": "SampleID009" } }
+          ],
+          "continuations": [{ "nextContinuationData": { "continuation": "anon_search_token" } }]
+        }},
+        { "itemSectionRenderer": { "contents": [
+          { "musicResponsiveListItemRenderer": {
+            "navigationEndpoint": { "browseEndpoint": { "browseId": "MPREanon" } },
+            "flexColumns": [{ "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Album A" }] } } }]
+          }}
+        ]}}
+      ]}
+    }}}]}
+  }
+}
