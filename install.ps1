@@ -4,7 +4,7 @@
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$Owner = "noobsera13-hash"
+$Owner = "scitchy"
 $Repo = "music-cli"
 $BinDir = Join-Path $env:LOCALAPPDATA "music-cli"
 $ExePath = Join-Path $BinDir "music.exe"

@@ -1,12 +1,14 @@
 # music-cli
 
-> **Форк `scitchy/music-cli`.** В эту версию добавлена поддержка **Яндекс Музыки**: поиск, вход в аккаунт, «Моя волна», плейлисты и лайки. Пока что поддерживаются только **Windows 10 и 11, другие системы не проверял.**.
+> **Форк `scitchy/music-cli`.** В эту версию добавлена поддержка **Яндекс Музыки**: поиск, вход в аккаунт, «Моя волна», плейлисты и лайки. Пока что проверено только на **Windows 10 и 11**, другие системы не проверял.
 
 Быстрый портативный Hi-Res аудиоплеер для терминала (Windows и Linux) на Rust (`ratatui` + `symphonia` + `cpal` / `wasapi` + `rustfft`).
 
 ![music-cli demo](assets/demo.gif)
 
 ## Установка одной командой
+
+> Сборка этого форка с Яндекс Музыкой доступна только для **Windows 10/11**. Инструкции для Linux/Arch ниже относятся к оригинальному проекту.
 
 ### Linux (x86_64)
 
@@ -22,16 +24,16 @@ curl -fsSL https://raw.githubusercontent.com/noobsera13-hash/music-cli/main/inst
 sudo pacman -U ./music-cli-0.3.0-1-x86_64.pkg.tar.zst
 ```
 
-### Windows (PowerShell)
+### Windows 10/11 (PowerShell) — сборка форка
 
 ```powershell
-irm https://raw.githubusercontent.com/noobsera13-hash/music-cli/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/scitchy/music-cli/yandex-music/install.ps1 | iex
 ```
 
-### Windows (CMD / Командная строка)
+### Windows 10/11 (CMD / Командная строка)
 
 ```cmd
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/noobsera13-hash/music-cli/main/install.ps1 | iex"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/scitchy/music-cli/yandex-music/install.ps1 | iex"
 ```
 
 После установки открывай любой терминал и пиши:
