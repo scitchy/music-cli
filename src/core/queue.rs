@@ -1,3 +1,4 @@
+use crate::core::sc::model::ScTrackItem;
 use crate::core::types::{RepeatMode, RequestId, TrackId, TrackMeta, YtTrackItem};
 use crate::core::ym::model::{YmContinuation, YmTrackItem};
 use crate::core::ytm::model::{BrowseTarget, Continuation};
@@ -12,6 +13,7 @@ pub enum QueueSource {
     Local,
     Ytm(YtTrackItem),
     Ym(YmTrackItem),
+    Sc(ScTrackItem),
     Radio(Box<TrackMeta>),
 }
 
@@ -172,6 +174,12 @@ pub fn ytm_track_id(video_id: &str) -> TrackId {
 pub fn ym_track_id(track_id: u64) -> TrackId {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     ("ym", track_id).hash(&mut hasher);
+    hasher.finish()
+}
+
+pub fn sc_track_id(track_id: &str) -> TrackId {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    ("sc", track_id).hash(&mut hasher);
     hasher.finish()
 }
 

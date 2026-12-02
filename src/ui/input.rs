@@ -25,6 +25,8 @@ pub fn handle_event(app: &mut App, evt: Event) {
                 }
             } else if app.show_folder_picker {
                 app.folder_input.insert(&text);
+            } else if app.show_proxy_picker {
+                app.proxy_input.insert(&text);
             } else if app.search_focused && !app.has_modal() {
                 app.search_field_mut().insert(&text);
                 refresh_local_search(app);
@@ -86,6 +88,16 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
+    if app.show_proxy_picker {
+        app.proxy_input.handle_key(key);
+        match command_key(key) {
+            Some(KeyCode::Esc) => app.close_proxy_picker(),
+            Some(KeyCode::Enter) => app.apply_sc_proxy(),
+            _ => {}
+        }
+        return;
+    }
+
     if app.ytm.account.dialog.is_some() {
         crate::ui::ytm_account::handle_key(app, key);
         app.hitboxes.invalidate();
@@ -100,6 +112,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 #[cfg(windows)]
                 KeyCode::Char('m' | 'M') => Some(SettingsAction::OutputMode),
                 KeyCode::Char('i' | 'I') => Some(SettingsAction::InstallHelper),
+                KeyCode::Char('p' | 'P') => Some(SettingsAction::SoundCloudProxy),
                 KeyCode::Char('a' | 'A') => Some(SettingsAction::Icons),
                 KeyCode::Enter => Some(settings::focused(app)),
                 _ => None,
@@ -184,14 +197,24 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
 
-    if app.active_tab == SourceTab::Yandex
-        && app.view_mode == PlayerView::Split
-    {
+    if app.active_tab == SourceTab::Yandex && app.view_mode == PlayerView::Split {
         match code {
-            KeyCode::F(1) => { app.ym_switch_view(crate::core::ym::model::YmView::Search); return; }
-            KeyCode::F(2) => { app.ym_switch_view(crate::core::ym::model::YmView::Wave); return; }
-            KeyCode::F(3) => { app.ym_switch_view(crate::core::ym::model::YmView::Playlists); return; }
-            KeyCode::F(4) => { app.ym_switch_view(crate::core::ym::model::YmView::Likes); return; }
+            KeyCode::F(1) => {
+                app.ym_switch_view(crate::core::ym::model::YmView::Search);
+                return;
+            }
+            KeyCode::F(2) => {
+                app.ym_switch_view(crate::core::ym::model::YmView::Wave);
+                return;
+            }
+            KeyCode::F(3) => {
+                app.ym_switch_view(crate::core::ym::model::YmView::Playlists);
+                return;
+            }
+            KeyCode::F(4) => {
+                app.ym_switch_view(crate::core::ym::model::YmView::Likes);
+                return;
+            }
             _ => {}
         }
     }
@@ -240,6 +263,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                     SourceTab::YouTube => app.ytm_back(),
                     SourceTab::Yandex => app.ym_back(),
                     SourceTab::Radio => {}
+                    SourceTab::SoundCloud => {}
                 }
             }
         }
@@ -275,6 +299,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                     }
                 }
                 SourceTab::Radio => app.radio_selected = 0,
+                SourceTab::SoundCloud => app.sc.selected = 0,
             }
         }
         KeyCode::End => {
@@ -307,6 +332,9 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 }
                 SourceTab::Radio if !app.radio_stations.is_empty() => {
                     app.radio_selected = app.radio_stations.len() - 1;
+                }
+                SourceTab::SoundCloud if !app.sc.results.is_empty() => {
+                    app.sc.selected = app.sc.results.len() - 1;
                 }
                 _ => {}
             }
@@ -346,7 +374,9 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('d') | KeyCode::Char('D') => app.download_selected_yt(),
         KeyCode::Char('i') | KeyCode::Char('I') => {
-            if app.active_tab == SourceTab::YouTube && !app.ytm.capabilities.helper {
+            if matches!(app.active_tab, SourceTab::YouTube | SourceTab::SoundCloud)
+                && !app.ytm.capabilities.helper
+            {
                 app.install_yt_dlp();
             }
         }
@@ -357,6 +387,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('2') => app.switch_tab(SourceTab::YouTube),
         KeyCode::Char('3') => app.switch_tab(SourceTab::Radio),
         KeyCode::Char('4') => app.switch_tab(SourceTab::Yandex),
+        KeyCode::Char('5') => app.switch_tab(SourceTab::SoundCloud),
         KeyCode::Char('l' | 'L')
             if app.active_tab == SourceTab::Yandex && app.view_mode == PlayerView::Split =>
         {

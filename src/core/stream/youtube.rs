@@ -44,6 +44,11 @@ pub enum StreamRequest {
         generation: u64,
     },
     YtInstallHelper,
+    ScDownload {
+        item: crate::core::sc::model::ScTrackItem,
+        dest_dir: PathBuf,
+        proxy: Option<String>,
+    },
     RadioSearch {
         query: String,
     },
@@ -57,6 +62,7 @@ pub enum StreamResult {
     },
     YtHelperInstalled(PathBuf),
     YtHelperFailed(String),
+    ScDownload(Result<(String, PathBuf), String>),
     RadioSearchFailed(String),
     RadioSearchDone(Vec<RadioStation>),
 }
@@ -104,6 +110,15 @@ pub fn spawn_stream_worker() -> (Sender<StreamRequest>, Receiver<StreamResult>) 
                         result: yt_download(&item, &dest_dir, &session),
                     },
                     StreamRequest::YtInstallHelper => install_yt_dlp_helper(),
+                    StreamRequest::ScDownload {
+                        item,
+                        dest_dir,
+                        proxy,
+                    } => StreamResult::ScDownload(crate::core::sc::api::download(
+                        proxy.as_deref(),
+                        &item,
+                        &dest_dir,
+                    )),
                     StreamRequest::RadioSearch { query } => match search_radio_stations(&query) {
                         Ok(list) => StreamResult::RadioSearchDone(list),
                         Err(e) => StreamResult::RadioSearchFailed(e),
@@ -431,6 +446,7 @@ fn yt_resolve(
                 ext: audio.ext.into(),
                 headers: vec![("User-Agent".into(), innertube::PLAYER_USER_AGENT.into())],
                 cover_url: item.thumbnail.clone(),
+                proxy: None,
             },
             duration_ms: item.duration_ms,
             item,
@@ -539,6 +555,7 @@ fn yt_resolve(
             ext,
             headers,
             cover_url,
+            proxy: None,
         },
         duration_ms,
         album: "YouTube Music".into(),
@@ -643,6 +660,7 @@ mod tests {
                 ext: "webm".into(),
                 headers: Vec::new(),
                 cover_url: None,
+                proxy: None,
             },
             duration_ms: None,
             album: "YouTube Music".into(),

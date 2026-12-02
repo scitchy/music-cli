@@ -475,11 +475,26 @@ fn load_cover_for_source(track_id: TrackId, source: &TrackSource) -> CoverTextur
                 return CoverTexture::from_image(track_id, &img);
             }
         }
+        TrackSource::Cached {
+            path,
+            cover_url,
+            proxy,
+        } => {
+            if let Some(img) = cover_url
+                .as_deref()
+                .and_then(|url| load_http_picture(url, proxy.as_deref()))
+                .or_else(|| load_embedded_picture(path))
+                .or_else(|| load_folder_picture(path))
+            {
+                return CoverTexture::from_image(track_id, &img);
+            }
+        }
         TrackSource::HttpVod {
             cover_url: Some(url),
+            proxy,
             ..
         } => {
-            if let Some(img) = load_http_picture(url) {
+            if let Some(img) = load_http_picture(url, proxy.as_deref()) {
                 return CoverTexture::from_image(track_id, &img);
             }
         }
@@ -491,12 +506,14 @@ fn load_cover_for_source(track_id: TrackId, source: &TrackSource) -> CoverTextur
     CoverTexture::procedural(track_id)
 }
 
-fn load_http_picture(url: &str) -> Option<DynamicImage> {
-    let agent = ureq::Agent::config_builder()
+fn load_http_picture(url: &str, proxy: Option<&str>) -> Option<DynamicImage> {
+    let mut builder = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(6)))
-        .user_agent("term-player/0.1")
-        .build()
-        .new_agent();
+        .user_agent("term-player/0.1");
+    if let Some(proxy) = proxy.map(str::trim).filter(|proxy| !proxy.is_empty()) {
+        builder = builder.proxy(Some(ureq::Proxy::new(proxy).ok()?));
+    }
+    let agent = builder.build().new_agent();
     let mut resp = agent.get(url).call().ok()?;
     let mut bytes = Vec::new();
     use std::io::Read;

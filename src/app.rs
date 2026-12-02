@@ -1,10 +1,12 @@
 pub mod local;
+pub mod sc;
 mod transport;
 pub mod ym;
 pub mod ytm;
 pub mod ytm_account;
 
 use self::local::{LocalRow, LocalState};
+use self::sc::ScState;
 use self::transport::Transport;
 use self::ym::YmState;
 use self::ytm::YtmState;
@@ -19,6 +21,9 @@ use crate::core::fft::AudioAnalyzer;
 use crate::core::library::{LibraryEvent, index::deduplicate_roots};
 use crate::core::lyrics::{LyricsLoaded, LyricsRequest, LyricsState, spawn_lyrics_worker};
 use crate::core::queue::{QueueSource, QueueState};
+use crate::core::sc::worker::{
+    ScResolveRequest, ScResolveResponse, ScSearchRequest, ScSearchResponse,
+};
 use crate::core::stream::youtube::{
     ResolveRequest, ResolveResponse, StreamRequest, StreamResult, find_js_runtime, find_yt_dlp,
     spawn_resolver, spawn_stream_worker,
@@ -27,13 +32,13 @@ use crate::core::types::{
     AudioCommand, AudioEvent, OutputMode, PlaybackSnapshot, PlayerView, RadioStation, RequestId,
     SortDir, SortField, SourceTab, TrackId, TrackMeta, TrackSource, TransportState,
 };
-use crate::core::ytm::model::{YtmCapabilities, YtmItem};
-use crate::core::ytm::worker::{CatalogRequest, CatalogResponse};
 use crate::core::ym::worker::{
     LoginEvent as YmLoginEvent, SearchRequest as YmSearchRequest,
-    SearchResponse as YmSearchResponse, YmBackendRequest, YmBackendResponse,
-    YmResolveRequest, YmResolveResponse,
+    SearchResponse as YmSearchResponse, YmBackendRequest, YmBackendResponse, YmResolveRequest,
+    YmResolveResponse,
 };
+use crate::core::ytm::model::{YtmCapabilities, YtmItem};
+use crate::core::ytm::worker::{CatalogRequest, CatalogResponse};
 use crate::ui::hitboxes::HitboxRegistry;
 use crate::ui::settings::SettingsState;
 use crate::ui::text_input::TextField;
@@ -101,6 +106,7 @@ pub struct App {
     transport: Transport,
     pub ytm: YtmState,
     pub ym: YmState,
+    pub sc: ScState,
     catalog_tx: Sender<CatalogRequest>,
     catalog_rx: Receiver<CatalogResponse>,
     resolve_tx: Sender<ResolveRequest>,
@@ -111,10 +117,17 @@ pub struct App {
     ym_resolve_tx: Sender<YmResolveRequest>,
     ym_prefetch_tx: Sender<YmResolveRequest>,
     ym_resolve_rx: Receiver<YmResolveResponse>,
+    ym_prefetch_rx: Receiver<YmResolveResponse>,
     ym_login_tx: Sender<()>,
     ym_login_rx: Receiver<YmLoginEvent>,
     ym_backend_tx: Sender<YmBackendRequest>,
     ym_backend_rx: Receiver<YmBackendResponse>,
+    sc_search_tx: Sender<ScSearchRequest>,
+    sc_search_rx: Receiver<ScSearchResponse>,
+    sc_resolve_tx: Sender<ScResolveRequest>,
+    sc_prefetch_tx: Sender<ScResolveRequest>,
+    sc_resolve_rx: Receiver<ScResolveResponse>,
+    sc_prefetch_rx: Receiver<ScResolveResponse>,
     pending_stream_meta: Option<TrackMeta>,
 
     pub active_tab: SourceTab,
@@ -124,6 +137,8 @@ pub struct App {
     pub show_settings: bool,
     pub show_folder_picker: bool,
     pub folder_input: TextField,
+    pub show_proxy_picker: bool,
+    pub proxy_input: TextField,
     pub folder_presets: Vec<(String, PathBuf)>,
     pub folder_preset_idx: usize,
     pub audio_devices: Vec<String>,
@@ -193,9 +208,14 @@ impl App {
         let prefetch_tx = spawn_resolver("ytm-prefetch", resolve_results);
         let (ym_search_tx, ym_search_rx) = crate::core::ym::worker::spawn_search();
         let (ym_resolve_tx, ym_resolve_rx) = crate::core::ym::worker::spawn_resolver("ym-resolve");
-        let (ym_prefetch_tx, _ym_prefetch_rx) = crate::core::ym::worker::spawn_resolver("ym-prefetch");
+        let (ym_prefetch_tx, ym_prefetch_rx) =
+            crate::core::ym::worker::spawn_resolver("ym-prefetch");
         let (ym_login_tx, ym_login_rx) = crate::core::ym::worker::spawn_login();
         let (ym_backend_tx, ym_backend_rx) = crate::core::ym::worker::spawn_backend();
+        let (sc_search_tx, sc_search_rx) = crate::core::sc::worker::spawn_search();
+        let (sc_resolve_tx, sc_resolve_rx) = crate::core::sc::worker::spawn_resolver("sc-resolve");
+        let (sc_prefetch_tx, sc_prefetch_rx) =
+            crate::core::sc::worker::spawn_resolver("sc-prefetch");
         Self {
             saved_config: config.clone(),
             zen_hands: config.zen_hands,
@@ -231,6 +251,7 @@ impl App {
             transport: Transport::default(),
             ytm: YtmState::default(),
             ym: YmState::default(),
+            sc: ScState::default(),
             catalog_tx,
             catalog_rx,
             resolve_tx,
@@ -241,10 +262,17 @@ impl App {
             ym_resolve_tx,
             ym_prefetch_tx,
             ym_resolve_rx,
+            ym_prefetch_rx,
             ym_login_tx,
             ym_login_rx,
             ym_backend_tx,
             ym_backend_rx,
+            sc_search_tx,
+            sc_search_rx,
+            sc_resolve_tx,
+            sc_prefetch_tx,
+            sc_resolve_rx,
+            sc_prefetch_rx,
             pending_stream_meta: None,
             active_tab: SourceTab::Local,
             radio_search: TextField::default(),
@@ -253,6 +281,8 @@ impl App {
             show_settings: false,
             show_folder_picker: false,
             folder_input: TextField::default(),
+            show_proxy_picker: false,
+            proxy_input: TextField::default(),
             folder_presets: Vec::new(),
             folder_preset_idx: 0,
             audio_devices: Vec::new(),
@@ -292,6 +322,9 @@ impl App {
         app.ym_prefetch_tx = crossbeam_channel::bounded(1).0;
         app.ym_login_tx = crossbeam_channel::bounded(1).0;
         app.ym_backend_tx = crossbeam_channel::bounded(1).0;
+        app.sc_search_tx = crossbeam_channel::bounded(1).0;
+        app.sc_resolve_tx = crossbeam_channel::bounded(1).0;
+        app.sc_prefetch_tx = crossbeam_channel::bounded(1).0;
         (app, commands, events)
     }
 
@@ -361,11 +394,23 @@ impl App {
         while let Ok(response) = self.ym_resolve_rx.try_recv() {
             self.handle_ym_resolve(response);
         }
+        while let Ok(response) = self.ym_prefetch_rx.try_recv() {
+            self.handle_ym_resolve(response);
+        }
         while let Ok(event) = self.ym_login_rx.try_recv() {
             self.handle_ym_login(event);
         }
         while let Ok(response) = self.ym_backend_rx.try_recv() {
             self.handle_ym_backend(response);
+        }
+        while let Ok(response) = self.sc_search_rx.try_recv() {
+            self.handle_sc_search(response);
+        }
+        while let Ok(response) = self.sc_resolve_rx.try_recv() {
+            self.handle_sc_resolve(response);
+        }
+        while let Ok(response) = self.sc_prefetch_rx.try_recv() {
+            self.handle_sc_resolve(response);
         }
 
         // Downloads, helper installation and station discovery run on the auxiliary lane.
@@ -381,6 +426,12 @@ impl App {
                         }
                     }
                 }
+                StreamResult::ScDownload(result) => match result {
+                    Ok((title, path)) => {
+                        self.set_status(format!("Скачано: {title} → {}", path.display()))
+                    }
+                    Err(message) => self.set_status(message),
+                },
                 StreamResult::YtHelperInstalled(path) => {
                     self.ytm.helper_installing = false;
                     self.ytm.helper_error = None;
@@ -673,6 +724,7 @@ impl App {
     pub fn has_modal(&self) -> bool {
         self.show_settings
             || self.show_folder_picker
+            || self.show_proxy_picker
             || self.show_help
             || self.ytm.account.dialog.is_some()
     }
@@ -729,6 +781,31 @@ impl App {
         self.hitboxes.invalidate();
     }
 
+    pub fn open_proxy_picker(&mut self) {
+        self.hitboxes.invalidate();
+        self.proxy_input
+            .set(self.config.sc_proxy.as_deref().unwrap_or_default());
+        self.show_proxy_picker = true;
+    }
+
+    pub fn close_proxy_picker(&mut self) {
+        self.show_proxy_picker = false;
+        self.hitboxes.invalidate();
+    }
+
+    pub fn apply_sc_proxy(&mut self) {
+        let value = self.proxy_input.as_str().trim().to_string();
+        self.config.sc_proxy = (!value.is_empty()).then_some(value);
+        self.persist_config();
+        self.close_proxy_picker();
+        self.sc.error = None;
+        if self.config.sc_proxy.is_some() {
+            self.set_status("Прокси SoundCloud сохранён");
+        } else {
+            self.set_status("Прокси SoundCloud отключён");
+        }
+    }
+
     pub fn set_library_folder(&mut self, path: PathBuf) {
         let roots = match normalize_roots(&[path]) {
             Ok(roots) => roots,
@@ -755,6 +832,7 @@ impl App {
             SourceTab::YouTube => &self.ytm.search,
             SourceTab::Yandex => &self.ym.search,
             SourceTab::Radio => &self.radio_search,
+            SourceTab::SoundCloud => &self.sc.search,
         }
     }
 
@@ -764,6 +842,7 @@ impl App {
             SourceTab::YouTube => &mut self.ytm.search,
             SourceTab::Yandex => &mut self.ym.search,
             SourceTab::Radio => &mut self.radio_search,
+            SourceTab::SoundCloud => &mut self.sc.search,
         }
     }
 
@@ -790,6 +869,18 @@ impl App {
                 query: String::new(),
             });
         }
+        if tab == SourceTab::SoundCloud {
+            self.show_split();
+            if self.config.soundcloud_proxy().is_none() {
+                self.set_status(
+                    "SoundCloud: без прокси сервис обычно недоступен — O → SoundCloud → Прокси",
+                );
+            } else if !self.ytm.capabilities.helper {
+                self.set_status("SoundCloud: yt-dlp не найден — нажми I, чтобы установить");
+            } else {
+                self.set_status("SoundCloud: введи запрос и нажми enter");
+            }
+        }
     }
 
     pub fn submit_search(&mut self) {
@@ -805,6 +896,7 @@ impl App {
                     .stream_req_tx
                     .try_send(StreamRequest::RadioSearch { query: q });
             }
+            SourceTab::SoundCloud => self.submit_sc_search(),
         }
     }
 
@@ -856,10 +948,28 @@ impl App {
                     );
                 }
             }
+            SourceTab::SoundCloud => self.play_sc_selection(),
         }
     }
 
     pub fn download_selected_yt(&mut self) {
+        if self.active_tab == SourceTab::SoundCloud {
+            let Some(item) = self.sc.results.get(self.sc.selected).cloned() else {
+                return;
+            };
+            let dest = self
+                .roots
+                .first()
+                .cloned()
+                .unwrap_or_else(|| PathBuf::from("."));
+            self.set_status(format!("Скачиваю «{}» в {}...", item.title, dest.display()));
+            let _ = self.stream_req_tx.try_send(StreamRequest::ScDownload {
+                item,
+                dest_dir: dest,
+                proxy: self.config.soundcloud_proxy(),
+            });
+            return;
+        }
         if self.active_tab != SourceTab::YouTube {
             return;
         }
@@ -1039,6 +1149,7 @@ impl App {
                         (self.radio_selected as isize + delta).clamp(0, max_i as isize) as usize;
                 }
             }
+            SourceTab::SoundCloud => self.sc_move_selection(delta),
         }
     }
 
@@ -1097,6 +1208,13 @@ impl App {
                 if idx < self.radio_stations.len() {
                     self.radio_selected = idx;
                     self.play_current_tab_selection();
+                }
+            }
+            SourceTab::SoundCloud => {
+                let idx = self.sc.scroll + row;
+                if idx < self.sc.results.len() {
+                    self.sc.selected = idx;
+                    self.play_sc_selection();
                 }
             }
         }

@@ -69,6 +69,7 @@ fn to_resolved_source(item: &YmTrackItem, resolved: ResolvedYm) -> ResolvedSourc
             ext: resolved.ext,
             headers: vec![],
             cover_url: item.thumbnail.clone(),
+            proxy: None,
         },
         duration_ms: item.duration_ms,
         album: "Яндекс Музыка".to_string(),
@@ -176,9 +177,9 @@ use super::model::YmPlaylist;
 /// Запрос к бэкенду Яндекс Музыки.
 #[derive(Debug)]
 pub enum YmBackendRequest {
-    FetchPlaylists(String),        // token (uid запросится лениво)
-    FetchPlaylistTracks(u32, String), // kind, token
-    FetchLikesTracks(String),      // token
+    FetchPlaylists(String),                  // token (uid запросится лениво)
+    FetchPlaylistTracks(u32, String),        // kind, token
+    FetchLikesTracks(String),                // token
     FetchWaveTracks(Option<String>, String), // batch-id, token
 }
 
@@ -220,7 +221,9 @@ pub fn spawn_backend() -> (Sender<YmBackendRequest>, Receiver<YmBackendResponse>
                             uid = api::fetch_uid(&agent, &token).ok();
                         }
                         match uid {
-                            Some(u) => Resp::PlaylistTracks(api::fetch_playlist_tracks(&agent, u, kind, &token)),
+                            Some(u) => Resp::PlaylistTracks(api::fetch_playlist_tracks(
+                                &agent, u, kind, &token,
+                            )),
                             None => Resp::PlaylistTracks(Err("Не удалось получить uid".into())),
                         }
                     }
@@ -229,18 +232,18 @@ pub fn spawn_backend() -> (Sender<YmBackendRequest>, Receiver<YmBackendResponse>
                             uid = api::fetch_uid(&agent, &token).ok();
                         }
                         match uid {
-                            Some(u) => Resp::LikesTracks(api::fetch_likes_tracks(&agent, u, &token)),
+                            Some(u) => {
+                                Resp::LikesTracks(api::fetch_likes_tracks(&agent, u, &token))
+                            }
                             None => Resp::LikesTracks(Err("Не удалось получить uid".into())),
                         }
                     }
-                    FetchWaveTracks(batch_id, token) => {
-                        Resp::WaveTracks(api::fetch_wave_tracks(
-                            &agent,
-                            "user:onyourwave",
-                            batch_id.as_deref(),
-                            &token,
-                        ))
-                    }
+                    FetchWaveTracks(batch_id, token) => Resp::WaveTracks(api::fetch_wave_tracks(
+                        &agent,
+                        "user:onyourwave",
+                        batch_id.as_deref(),
+                        &token,
+                    )),
                 };
                 if responses.send(resp).is_err() {
                     break;

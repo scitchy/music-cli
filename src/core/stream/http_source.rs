@@ -20,13 +20,25 @@ pub struct RangeMediaSource {
 }
 
 impl RangeMediaSource {
-    pub fn open(url: String, headers: Vec<(String, String)>) -> io::Result<Self> {
-        let agent = ureq::Agent::config_builder()
+    pub fn open(
+        url: String,
+        headers: Vec<(String, String)>,
+        proxy: Option<&str>,
+    ) -> io::Result<Self> {
+        let mut builder = ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(10)))
             .timeout_recv_response(Some(Duration::from_secs(15)))
-            .timeout_recv_body(Some(Duration::from_secs(20)))
-            .build()
-            .new_agent();
+            .timeout_recv_body(Some(Duration::from_secs(20)));
+        if let Some(proxy) = proxy.map(str::trim).filter(|proxy| !proxy.is_empty()) {
+            let proxy = ureq::Proxy::new(proxy).map_err(|error| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("Некорректный прокси: {error}"),
+                )
+            })?;
+            builder = builder.proxy(Some(proxy));
+        }
+        let agent = builder.build().new_agent();
         let mut source = Self {
             agent,
             url,
@@ -305,7 +317,7 @@ pub(crate) mod tests {
     fn verifies_ranges_on_probe_and_every_fetch() {
         let data = [vec![11; PAGE_SIZE], vec![22; PAGE_SIZE], vec![33; 15]].concat();
         let server = Server::start(move |request| ranged_response(&data, request));
-        let mut source = RangeMediaSource::open(server.url.clone(), Vec::new()).unwrap();
+        let mut source = RangeMediaSource::open(server.url.clone(), Vec::new(), None).unwrap();
         source.seek(SeekFrom::Start(PAGE_SIZE as u64 - 2)).unwrap();
         let mut bytes = [0; 4];
         source.read_exact(&mut bytes).unwrap();
@@ -337,7 +349,7 @@ pub(crate) mod tests {
                 )
             });
             assert!(
-                matches!(RangeMediaSource::open(invalid.url.clone(), vec![]), Err(error) if error.kind() == io::ErrorKind::InvalidData)
+                matches!(RangeMediaSource::open(invalid.url.clone(), vec![], None), Err(error) if error.kind() == io::ErrorKind::InvalidData)
             );
         }
 
@@ -358,7 +370,7 @@ pub(crate) mod tests {
                 &vec![0; PAGE_SIZE],
             )
         });
-        let mut source = RangeMediaSource::open(later.url.clone(), vec![]).unwrap();
+        let mut source = RangeMediaSource::open(later.url.clone(), vec![], None).unwrap();
         source.seek(SeekFrom::Start(PAGE_SIZE as u64)).unwrap();
         assert_eq!(
             source.read(&mut bytes).unwrap_err().kind(),
@@ -378,7 +390,7 @@ pub(crate) mod tests {
                 &vec![0; PAGE_SIZE],
             )
         });
-        let mut source = RangeMediaSource::open(bad_total.url.clone(), vec![]).unwrap();
+        let mut source = RangeMediaSource::open(bad_total.url.clone(), vec![], None).unwrap();
         source.seek(SeekFrom::Start(PAGE_SIZE as u64)).unwrap();
         assert_eq!(
             source.read(&mut bytes).unwrap_err().kind(),
@@ -391,7 +403,7 @@ pub(crate) mod tests {
         let data = [vec![5; PAGE_SIZE], vec![6; PAGE_SIZE], vec![7; 21]].concat();
         let expected = data.clone();
         let server = Server::start(move |_| response("200 OK", "", &data));
-        let mut source = RangeMediaSource::open(server.url.clone(), Vec::new()).unwrap();
+        let mut source = RangeMediaSource::open(server.url.clone(), Vec::new(), None).unwrap();
         assert!(!source.is_seekable());
         assert_eq!(
             source.seek(SeekFrom::Start(0)).unwrap_err().kind(),
@@ -414,7 +426,7 @@ pub(crate) mod tests {
                 &vec![(start / PAGE_SIZE) as u8; PAGE_SIZE],
             )
         });
-        let mut source = RangeMediaSource::open(server.url.clone(), vec![]).unwrap();
+        let mut source = RangeMediaSource::open(server.url.clone(), vec![], None).unwrap();
         fn read_page(source: &mut RangeMediaSource, page: usize) {
             source
                 .seek(SeekFrom::Start((page * PAGE_SIZE) as u64))
@@ -463,6 +475,7 @@ pub(crate) mod tests {
                 ext: "m4a".into(),
                 headers: Vec::new(),
                 cover_url: None,
+                proxy: None,
             },
         };
         let error = TrackDecoder::open(&playable, 48_000, 1, None)

@@ -6,8 +6,8 @@ use crate::core::stream::http_source::EXPIRED_URL;
 use crate::core::stream::youtube::{
     ResolveRequest, ResolveResponse, ResolvedSource, cached_resolved, invalidate_resolved,
 };
-use crate::core::ym::worker::{YmResolveRequest, YmResolveResponse};
 use crate::core::types::*;
+use crate::core::ym::worker::{YmResolveRequest, YmResolveResponse};
 use std::time::{Duration, Instant};
 
 const PREFETCH_TTL: Duration = Duration::from_secs(120);
@@ -127,7 +127,7 @@ impl App {
                 self.pending_stream_meta = Some(meta.as_ref().clone());
                 self.send_playable(&entry, playable, intent);
             }
-            QueueSource::Ytm(_) | QueueSource::Ym(_) => {
+            QueueSource::Ytm(_) | QueueSource::Ym(_) | QueueSource::Sc(_) => {
                 if let Some(resolved) = prepared {
                     self.open_resolved(&entry, resolved, intent);
                 } else {
@@ -199,6 +199,19 @@ impl App {
                     self.playback_error("Resolver Яндекс Музыки занят. Повтори запуск трека");
                 }
             }
+            QueueSource::Sc(item) => {
+                if !self.transport.retried {
+                    self.set_status(format!("Загрузка SoundCloud: {}…", item.title));
+                }
+                let key = self.resolve_key(entry.id);
+                self.transport.active_open = None;
+                self.transport.resolving = Some((key, intent));
+                let request = crate::app::sc::resolve_request(self, key, item.clone());
+                if self.sc_resolve_tx.try_send(request).is_err() {
+                    self.transport.resolving = None;
+                    self.playback_error("Resolver SoundCloud занят. Повтори запуск трека");
+                }
+            }
             _ => {}
         }
     }
@@ -212,6 +225,11 @@ impl App {
         } = resolved;
         let container = match &source {
             TrackSource::HttpVod { ext, .. } => ext.clone(),
+            TrackSource::Cached { path, .. } => path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or_default()
+                .to_string(),
             _ => String::new(),
         };
         let meta = TrackMeta {
@@ -249,7 +267,11 @@ impl App {
         self.accept_resolved(response.key, response.result);
     }
 
-    fn accept_resolved(&mut self, key: ResolveKey, result: Result<ResolvedSource, String>) {
+    pub(super) fn accept_resolved(
+        &mut self,
+        key: ResolveKey,
+        result: Result<ResolvedSource, String>,
+    ) {
         if key.queue_revision != self.queue.revision
             || key.session_generation != self.ytm.session_generation
         {
@@ -357,7 +379,10 @@ impl App {
             .current()
             .filter(|entry| {
                 entry.track_id == track_id
-                    && matches!(entry.source, QueueSource::Ytm(_) | QueueSource::Ym(_))
+                    && matches!(
+                        entry.source,
+                        QueueSource::Ytm(_) | QueueSource::Ym(_) | QueueSource::Sc(_)
+                    )
             })
             .cloned()
         else {
@@ -473,6 +498,33 @@ impl App {
                     self.transport.prefetch = Some(key);
                 }
             }
+            Some(QueueEntry {
+                id,
+                source: QueueSource::Sc(item),
+                ..
+            }) => {
+                if self
+                    .transport
+                    .prefetch
+                    .is_some_and(|key| key.entry_id == id)
+                    || self
+                        .transport
+                        .prefetched
+                        .as_ref()
+                        .is_some_and(|(key, resolved, time)| {
+                            key.entry_id == id
+                                && time.elapsed() < PREFETCH_TTL
+                                && resolved.url_is_fresh()
+                        })
+                {
+                    return;
+                }
+                let key = self.resolve_key(id);
+                let request = crate::app::sc::resolve_request(self, key, item);
+                if self.sc_prefetch_tx.try_send(request).is_ok() {
+                    self.transport.prefetch = Some(key);
+                }
+            }
             _ => {
                 self.transport.primed = None;
                 self.send_prime(None, None);
@@ -566,7 +618,10 @@ impl App {
             self.queue.revision += 1;
             self.wait_for_mix();
             // Если волна не догрузилась — останавливаем микс.
-            if self.queue.is_mix && self.queue.continuation.is_none() && self.queue.ym_continuation.is_none() {
+            if self.queue.is_mix
+                && self.queue.continuation.is_none()
+                && self.queue.ym_continuation.is_none()
+            {
                 self.queue.is_mix = false;
             }
         }
@@ -704,6 +759,7 @@ mod tests {
                     ext: "wav".into(),
                     headers: vec![],
                     cover_url: None,
+                    proxy: None,
                 },
                 duration_ms: None,
                 album: "YouTube Music".into(),

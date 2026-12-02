@@ -16,6 +16,7 @@ pub enum SettingsAction {
     #[cfg(windows)]
     OutputMode,
     InstallHelper,
+    SoundCloudProxy,
     YtmAccount(AccountAction),
     PlayerView,
     Visualizer,
@@ -287,6 +288,17 @@ fn rows(app: &App) -> Vec<Row> {
         rows.push(Row::info("account_status", message));
     }
 
+    rows.push(Row::section("SoundCloud"));
+    let proxy_label = app.config.soundcloud_proxy().map_or_else(
+        || "Прокси · не задан [P]".to_string(),
+        |proxy| format!("Прокси · {proxy} [P]"),
+    );
+    rows.push(Row::action(SettingsAction::SoundCloudProxy, proxy_label));
+    rows.push(Row::info(
+        "sc_hint",
+        "HTTP / SOCKS5 · только для SoundCloud",
+    ));
+
     rows.push(Row::section("Интерфейс"));
     rows.extend([
         Row::action(
@@ -351,6 +363,7 @@ pub fn activate(app: &mut App, action: SettingsAction) {
         SettingsAction::OutputMode => app.toggle_output_mode(),
         SettingsAction::InstallHelper if !app.ytm.capabilities.helper => app.install_yt_dlp(),
         SettingsAction::InstallHelper => {}
+        SettingsAction::SoundCloudProxy => app.open_proxy_picker(),
         SettingsAction::YtmAccount(action) => app.ytm_account_action(action),
         SettingsAction::PlayerView => app.cycle_player_view(),
         SettingsAction::Visualizer => app.cycle_visualizer_mode(),

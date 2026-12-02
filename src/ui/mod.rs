@@ -103,6 +103,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
     if app.ytm.account.dialog.is_some() {
         ytm_account::draw(frame, app, area);
+    } else if app.show_proxy_picker {
+        draw_proxy_picker(frame, app, area);
     } else if app.show_folder_picker {
         draw_folder_picker(frame, app, area);
     } else if app.show_settings {
@@ -119,6 +121,7 @@ fn draw_source_header(frame: &mut Frame, app: &mut App, area: Rect) {
         (SourceTab::YouTube, "2 youtube", 14),
         (SourceTab::Radio, "3 радио", 26),
         (SourceTab::Yandex, "4 яндекс", 36),
+        (SourceTab::SoundCloud, "5 soundcloud", 47),
     ];
     for (tab, label, offset) in tabs {
         let rect = Rect::new(
@@ -152,6 +155,8 @@ fn draw_source_header(frame: &mut Frame, app: &mut App, area: Rect) {
         SourceTab::Yandex => app.ym.results.len().to_string(),
         SourceTab::Radio if app.radio_busy => "Загрузка…".into(),
         SourceTab::Radio => app.radio_stations.len().to_string(),
+        SourceTab::SoundCloud if app.sc.busy => "Загрузка…".into(),
+        SourceTab::SoundCloud => app.sc.results.len().to_string(),
     };
     let width = icons::cells(&count);
     if area.width >= 35_u16.saturating_add(width) {
@@ -241,7 +246,7 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, tab: SourceTab) {
         if tab == SourceTab::YouTube {
             Line::from("  F1–F4  Главная / Навигатор / Библиотека / Лайки")
         } else {
-            Line::from("  1 / 2 / 3 / 4     локальные / youtube / радио / яндекс")
+            Line::from("  1 / 2 / 3 / 4 / 5  локальные / youtube / радио / яндекс / soundcloud")
         },
         Line::from("  enter / 2×клик    воспроизвести выбранный трек"),
         Line::from("  space             пауза / продолжить"),
@@ -256,9 +261,11 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, tab: SourceTab) {
         Line::from("  клик по «вид»     сменить вид плеера"),
         Line::from("  v / g / e         обложка · ASCII/Pixel/HD · визуализатор"),
         Line::from("  h / р              руки в Zen с обложкой по центру"),
-        Line::from("  d / b / i         скачать с youtube / ★ радио / установить yt-dlp"),
+        Line::from("  d / b / i         скачать (youtube / soundcloud) · ★ радио · yt-dlp"),
         if tab == SourceTab::Yandex {
             Line::from("  L                 вход в Яндекс Музыку (полные треки)")
+        } else if tab == SourceTab::SoundCloud {
+            Line::from("  O → SoundCloud    прокси для SoundCloud (HTTP / SOCKS5)")
         } else {
             Line::from("")
         },
@@ -273,6 +280,48 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, tab: SourceTab) {
     ];
     let p = Paragraph::new(lines).wrap(Wrap { trim: false });
     frame.render_widget(p, popup);
+}
+
+fn draw_proxy_picker(frame: &mut Frame, app: &App, area: Rect) {
+    let popup = centered_rect(74, 46, area);
+    frame.render_widget(Clear, popup);
+    let rule = "─".repeat(popup.width as usize);
+    let dim = Style::default().fg(Color::Rgb(110, 118, 132));
+    let key = Style::default()
+        .fg(Color::White)
+        .add_modifier(Modifier::BOLD);
+    let (before, after) = app.proxy_input.visible_parts(popup.width.saturating_sub(4));
+
+    let lines = vec![
+        Line::from(Span::styled(&rule, dim)),
+        Line::from(Span::styled("  SoundCloud — прокси", key)),
+        Line::from(Span::styled(&rule, dim)),
+        Line::from(""),
+        Line::from(Span::styled(
+            "  HTTP:    http://host:port  или  http://user:pass@host:port",
+            dim,
+        )),
+        Line::from(Span::styled(
+            "  SOCKS5:  socks5://host:port  или  socks5://user:pass@host:port",
+            dim,
+        )),
+        Line::from(Span::styled("  пустое поле — работать без прокси", dim)),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                "  > ",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(before, Style::default().fg(Color::White)),
+            Span::styled("▌", Style::default().fg(Color::Cyan)),
+            Span::styled(after, Style::default().fg(Color::White)),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled("  enter — сохранить · esc — отмена", dim)),
+    ];
+    frame.render_widget(Paragraph::new(lines), popup);
 }
 
 fn draw_folder_picker(frame: &mut Frame, app: &App, area: Rect) {

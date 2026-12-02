@@ -10,11 +10,20 @@ pub type RequestId = u64;
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrackSource {
     Local(PathBuf),
+    Cached {
+        path: PathBuf,
+        #[serde(default)]
+        cover_url: Option<String>,
+        #[serde(default)]
+        proxy: Option<String>,
+    },
     HttpVod {
         url: String,
         ext: String,
         headers: Vec<(String, String)>,
         cover_url: Option<String>,
+        #[serde(default)]
+        proxy: Option<String>,
     },
     LiveStream {
         url: String,
@@ -27,6 +36,7 @@ impl std::fmt::Debug for TrackSource {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Local(path) => formatter.debug_tuple("Local").field(path).finish(),
+            Self::Cached { path, .. } => formatter.debug_tuple("Cached").field(path).finish(),
             Self::HttpVod { ext, .. } => formatter
                 .debug_struct("HttpVod")
                 .field("ext", ext)
@@ -388,6 +398,7 @@ pub enum SourceTab {
     YouTube,
     Yandex,
     Radio,
+    SoundCloud,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

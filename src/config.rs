@@ -37,6 +37,8 @@ pub struct AppConfig {
     pub ytm_save_session: bool,
     #[serde(default)]
     pub ym_token: Option<String>,
+    #[serde(default)]
+    pub sc_proxy: Option<String>,
     #[serde(flatten)]
     extra: BTreeMap<String, serde_json::Value>,
 }
@@ -81,8 +83,32 @@ impl Default for AppConfig {
             favorite_stations: Vec::new(),
             ytm_save_session: false,
             ym_token: None,
+            sc_proxy: None,
             extra: BTreeMap::new(),
         }
+    }
+}
+
+impl AppConfig {
+    /// Прокси именно для SoundCloud. Явная настройка важнее переменных окружения.
+    pub fn soundcloud_proxy(&self) -> Option<String> {
+        let configured = self
+            .sc_proxy
+            .as_deref()
+            .map(str::trim)
+            .filter(|proxy| !proxy.is_empty())
+            .map(str::to_string);
+        if configured.is_some() {
+            return configured;
+        }
+        ["MUSIC_SC_PROXY", "HTTPS_PROXY", "ALL_PROXY"]
+            .iter()
+            .find_map(|key| {
+                std::env::var(key)
+                    .ok()
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty())
+            })
     }
 }
 

@@ -1168,6 +1168,7 @@ mod tests {
                     ext: "wav".into(),
                     headers: Vec::new(),
                     cover_url: None,
+                    proxy: None,
                 },
                 title: "fixture".into(),
                 artist: String::new(),

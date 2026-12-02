@@ -91,10 +91,26 @@ impl TrackDecoder {
                 }
                 (Box::new(file), true, false, ext.to_ascii_uppercase())
             }
+            TrackSource::Cached { path, .. } => {
+                let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("AUDIO")
+                    .to_string();
+                if !ext.is_empty() {
+                    hint.with_extension(&ext);
+                }
+                (Box::new(file), true, false, ext.to_ascii_uppercase())
+            }
             TrackSource::HttpVod {
-                url, ext, headers, ..
+                url,
+                ext,
+                headers,
+                proxy,
+                ..
             } => {
-                let src = RangeMediaSource::open(url.clone(), headers.clone())
+                let src = RangeMediaSource::open(url.clone(), headers.clone(), proxy.as_deref())
                     .map_err(|e| e.to_string())?;
                 let sk = src.is_seekable();
                 if !ext.is_empty() {
