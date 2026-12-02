@@ -1,5 +1,5 @@
 # music-cli installer for Windows (PowerShell)
-# Usage: irm https://raw.githubusercontent.com/noobsera13-hash/music-cli/main/install.ps1 | iex
+# Usage: irm https://raw.githubusercontent.com/scitchy/music-cli/yandex-music/install.ps1 | iex
 
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -11,10 +11,23 @@ $ExePath = Join-Path $BinDir "music.exe"
 $DownloadUrl = "https://github.com/$Owner/$Repo/releases/latest/download/music.exe"
 
 Write-Host "Installing music-cli..." -ForegroundColor Cyan
+
+$Running = Get-Process -Name "music" -ErrorAction SilentlyContinue
+if ($Running) {
+    Write-Host "music-cli is running. Close it and run the installer again." -ForegroundColor Yellow
+    exit 1
+}
+
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 
 Write-Host "Downloading latest music.exe from GitHub Releases..." -ForegroundColor DarkGray
-Invoke-WebRequest -Uri $DownloadUrl -OutFile $ExePath -UseBasicParsing
+$TempExe = Join-Path $BinDir "music.exe.download"
+try {
+    Invoke-WebRequest -Uri $DownloadUrl -OutFile $TempExe -UseBasicParsing
+    Move-Item -Path $TempExe -Destination $ExePath -Force
+} finally {
+    Remove-Item -Path $TempExe -Force -ErrorAction SilentlyContinue
+}
 
 $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if ([string]::IsNullOrWhiteSpace($UserPath)) {
