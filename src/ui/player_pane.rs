@@ -22,7 +22,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
             Constraint::Length(1),            // Artist
             Constraint::Length(1),            // Title + quality badge
             Constraint::Length(spacer),       // Spacer
-            Constraint::Length(1),            // Transport controls: -10  |◀  ▶/||  ▶|  +10
+            Constraint::Length(1),            // Transport controls: -10  |◄  ►/||  ►|  +10
             Constraint::Length(spacer),       // Spacer
             Constraint::Length(1),            // Shuffle, repeat, volume
             Constraint::Length(spacer),       // Spacer
@@ -92,22 +92,36 @@ fn draw_controls(frame: &mut Frame, app: &mut App, btn_area: Rect, aux_area: Rec
             Constraint::Length(left_pad),
             Constraint::Length(w_seek), // -10
             Constraint::Length(gap),
-            Constraint::Length(w_prev), // |◀
+            Constraint::Length(w_prev), // |◄
             Constraint::Length(gap),
-            Constraint::Length(w_play), // ▶ / ||
+            Constraint::Length(w_play), // ► / ||
             Constraint::Length(gap),
-            Constraint::Length(w_next), // ▶|
+            Constraint::Length(w_next), // ►|
             Constraint::Length(gap),
             Constraint::Length(w_seek), // +10
             Constraint::Min(0),
         ])
         .split(btn_area);
 
-    app.hitboxes.add(btns[1], HitAction::Back10);
-    app.hitboxes.add(btns[3], HitAction::Previous);
-    app.hitboxes.add(btns[5], HitAction::PlayPause);
-    app.hitboxes.add(btns[7], HitAction::Next);
-    app.hitboxes.add(btns[9], HitAction::Forward10);
+    // Кликабельная зона шире самой кнопки: широкие глифы ►/◄ в некоторых
+    // терминалах занимают две ячейки, и промах на клетку больше не мешает.
+    for (index, action) in [
+        (1, HitAction::Back10),
+        (3, HitAction::Previous),
+        (5, HitAction::PlayPause),
+        (7, HitAction::Next),
+        (9, HitAction::Forward10),
+    ] {
+        let rect = btns[index];
+        app.hitboxes.add(
+            Rect {
+                x: rect.x.saturating_sub(1),
+                width: rect.width + 2,
+                ..rect
+            },
+            action,
+        );
+    }
 
     let normal = Style::default().fg(Color::Rgb(185, 195, 210));
     let primary = Style::default()

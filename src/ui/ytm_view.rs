@@ -31,16 +31,28 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
         .or(app.ytm.account.pending().then_some("Запрос аккаунта…"))
         .or(app.ytm.pagination_status.message())
         .or(app.status_msg.as_ref().map(|(message, _)| message.as_str()));
-    let [search, hero, page, mood_row, grid, footer] = Layout::vertical([
+    let [search, hero, page, mood_row, grid, hints, footer] = Layout::vertical([
         Constraint::Length(3),
         Constraint::Length(if home { 3 } else { 0 }),
         Constraint::Length(u16::from(!home)),
         Constraint::Length(u16::from(moods)),
         Constraint::Min(0),
+        Constraint::Length(1),
         Constraint::Length(u16::from(status.is_some())),
     ])
     .areas(area);
 
+    super::list_pane::draw_hint_row(
+        frame,
+        hints,
+        &[
+            ("enter", "играть"),
+            ("F1-F4", "разделы"),
+            ("F5", "коллекции"),
+            ("/", "поиск"),
+            ("back", "назад"),
+        ],
+    );
     if let Some(message) = status {
         frame.render_widget(Paragraph::new(message).style(Style::new().fg(DIM)), footer);
     }
@@ -159,7 +171,7 @@ fn draw_wave(frame: &mut Frame, app: &mut App, area: Rect) {
     let focused = app.ytm.current.wave_focused && !app.search_focused;
     let style = Style::new().fg(ACCENT).add_modifier(Modifier::BOLD);
     let border = Style::new().fg(if focused { ACCENT } else { EDGE });
-    let button = Paragraph::new("▶ Моя волна")
+    let button = Paragraph::new("► Моя волна")
         .centered()
         .style(style)
         .block(Block::bordered().border_style(border));
@@ -506,7 +518,7 @@ mod tests {
                 "2 youtube",
                 "3 радио",
                 "поиск…",
-                "▶ Моя волна",
+                "► Моя волна",
                 "Track 0",
                 "Track 5",
             ] {

@@ -8,7 +8,7 @@ use lofty::picture::PictureType;
 use lofty::probe::Probe;
 use std::f32::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 const TEX_SIZE: u32 = 192;
 
@@ -391,12 +391,13 @@ impl CoverTexture {
             1.0
         };
         let scale = w.min(h) * 0.95 / projection;
+        let ctx = SampleCtx::new(angle);
         image::RgbaImage::from_fn(width, height, |x, y| {
             let (color, coverage) = sample_mode(
                 self,
                 (x as f32 + 0.5 - w) / scale,
                 (h - y as f32 - 0.5) / scale,
-                angle,
+                &ctx,
                 mode,
             );
             let alpha = (coverage * 255.0).round() as u8;
@@ -683,6 +684,7 @@ impl CoverRenderer {
     ) {
         let step_x = aspect / scale;
         let step_y = 1.0 / scale;
+        let ctx = SampleCtx::new(self.angle);
 
         // 2x3 sub-cell sample offsets: top-L, top-R, mid-L, mid-R, bot-L, bot-R
         const SUB_OFFSETS: [(f32, f32); 6] = [
@@ -708,7 +710,7 @@ impl CoverRenderer {
                 for (k, &(ox, oy)) in SUB_OFFSETS.iter().enumerate() {
                     let sx = bx + ox * step_x;
                     let sy = by + oy * step_y;
-                    let (c, cov) = sample_mode(&self.texture, sx, sy, self.angle, mode);
+                    let (c, cov) = sample_mode(&self.texture, sx, sy, &ctx, mode);
                     cov_sum += cov;
                     if cov > 0.01 {
                         // Perceptual brightness curve so dark hair/eyes & bright highlights both stay distinct
@@ -891,14 +893,15 @@ impl CoverRenderer {
     ) {
         let step_x = aspect / scale;
         let step_y = 1.0 / scale;
+        let ctx = SampleCtx::new(self.angle);
         for row in 0..height {
             for col in 0..width {
                 let x = (col as f32 + 0.5 - cx) * step_x;
                 let y_top = (cy - (row as f32 + 0.25)) * step_y;
                 let y_bot = (cy - (row as f32 + 0.75)) * step_y;
 
-                let (c_top, cov_top) = sample_mode(&self.texture, x, y_top, self.angle, mode);
-                let (c_bot, cov_bot) = sample_mode(&self.texture, x, y_bot, self.angle, mode);
+                let (c_top, cov_top) = sample_mode(&self.texture, x, y_top, &ctx, mode);
+                let (c_bot, cov_bot) = sample_mode(&self.texture, x, y_bot, &ctx, mode);
 
                 let idx = row * width + col;
                 if cov_top <= 0.04 && cov_bot <= 0.04 {
@@ -941,15 +944,38 @@ fn match_shape_glyph(v: &[f32; 6]) -> char {
 }
 
 #[inline]
-fn sample_mode(tex: &CoverTexture, x: f32, y: f32, angle: f32, mode: CoverMode) -> ([f32; 3], f32) {
+fn sample_mode(
+    tex: &CoverTexture,
+    x: f32,
+    y: f32,
+    ctx: &SampleCtx,
+    mode: CoverMode,
+) -> ([f32; 3], f32) {
     match mode {
-        CoverMode::Disc => sample_disc(tex, x, y, angle),
-        CoverMode::Spin3D => sample_spin_3d(tex, x, y, angle),
+        CoverMode::Disc => sample_disc(tex, x, y, ctx),
+        CoverMode::Spin3D => sample_spin_3d(tex, x, y, ctx),
         CoverMode::StaticGlow => sample_static(tex, x, y),
     }
 }
 
-fn sample_disc(tex: &CoverTexture, x: f32, y: f32, angle: f32) -> ([f32; 3], f32) {
+/// Rotation and lighting values that stay constant for a whole raster frame.
+struct SampleCtx {
+    cos: f32,
+    sin: f32,
+    light: f32,
+}
+
+impl SampleCtx {
+    fn new(angle: f32) -> Self {
+        Self {
+            cos: (-angle).cos(),
+            sin: (-angle).sin(),
+            light: angle.cos().abs(),
+        }
+    }
+}
+
+fn sample_disc(tex: &CoverTexture, x: f32, y: f32, ctx: &SampleCtx) -> ([f32; 3], f32) {
     let r2 = x * x + y * y;
     if r2 > 1.0 {
         return ([0.0; 3], 0.0);
@@ -966,8 +992,8 @@ fn sample_disc(tex: &CoverTexture, x: f32, y: f32, angle: f32) -> ([f32; 3], f32
         return ([0.25 * rim, 0.28 * rim, 0.33 * rim], rim);
     }
 
-    let ca = (-angle).cos();
-    let sa = (-angle).sin();
+    let ca = ctx.cos;
+    let sa = ctx.sin;
     let rx = x * ca - y * sa;
     let ry = x * sa + y * ca;
     let u = rx * 0.5 + 0.5;
@@ -994,7 +1020,7 @@ fn spin_projection_extent() -> f32 {
     radius * SPIN_CAMERA_Z / (SPIN_CAMERA_Z - radius)
 }
 
-fn sample_spin_3d(tex: &CoverTexture, x: f32, y: f32, angle: f32) -> ([f32; 3], f32) {
+fn sample_spin_3d(tex: &CoverTexture, x: f32, y: f32, ctx: &SampleCtx) -> ([f32; 3], f32) {
     let cam_z = SPIN_CAMERA_Z;
     let half_xy = SPIN_HALF_FACE;
     let half_z = SPIN_HALF_DEPTH;
@@ -1007,8 +1033,8 @@ fn sample_spin_3d(tex: &CoverTexture, x: f32, y: f32, angle: f32) -> ([f32; 3], 
     let dy = dy * inv_len;
     dz *= inv_len;
 
-    let c = (-angle).cos();
-    let s = (-angle).sin();
+    let c = ctx.cos;
+    let s = ctx.sin;
     let ox = cam_z * s;
     let oy = 0.0f32;
     let oz = cam_z * c;
@@ -1037,7 +1063,7 @@ fn sample_spin_3d(tex: &CoverTexture, x: f32, y: f32, angle: f32) -> ([f32; 3], 
         let u = (hx / half_xy) * 0.5 + 0.5;
         let v = 0.5 - (hy / half_xy) * 0.5;
         let mut col = tex.sample_uv(u, v);
-        let light = 0.35 + 0.72 * angle.cos().abs();
+        let light = 0.35 + 0.72 * ctx.light;
         for ch in &mut col {
             *ch = (*ch * light).min(1.0);
         }
@@ -1046,7 +1072,7 @@ fn sample_spin_3d(tex: &CoverTexture, x: f32, y: f32, angle: f32) -> ([f32; 3], 
         let u = 0.5 - (hx / half_xy) * 0.5;
         let v = 0.5 - (hy / half_xy) * 0.5;
         let mut col = tex.sample_uv(u, v);
-        let light = 0.28 + 0.58 * angle.cos().abs();
+        let light = 0.28 + 0.58 * ctx.light;
         for ch in &mut col {
             *ch = (*ch * light * 0.85).min(1.0);
         }
@@ -1149,15 +1175,32 @@ fn srgb_to_linear(v: u8) -> f32 {
     }
 }
 
+const SRGB_LUT_SIZE: usize = 4096;
+
+/// Linear-light to sRGB conversion is a `powf`, and the cover raster does it
+/// for every pixel. A small lookup table keeps the animation cheap without
+/// any visible banding (4096 levels ≈ 12 bit).
+fn srgb_lut() -> &'static [u8; SRGB_LUT_SIZE] {
+    static LUT: OnceLock<[u8; SRGB_LUT_SIZE]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut table = [0u8; SRGB_LUT_SIZE];
+        for (index, slot) in table.iter_mut().enumerate() {
+            let x = index as f32 / (SRGB_LUT_SIZE - 1) as f32;
+            let s = if x <= 0.0031308 {
+                x * 12.92
+            } else {
+                1.055 * x.powf(1.0 / 2.4) - 0.055
+            };
+            *slot = (s * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        table
+    })
+}
+
 #[inline]
 fn linear_to_srgb_u8(v: f32) -> u8 {
-    let x = v.clamp(0.0, 1.0);
-    let s = if x <= 0.0031308 {
-        x * 12.92
-    } else {
-        1.055 * x.powf(1.0 / 2.4) - 0.055
-    };
-    (s * 255.0).round().clamp(0.0, 255.0) as u8
+    let index = (v.clamp(0.0, 1.0) * (SRGB_LUT_SIZE - 1) as f32).round() as usize;
+    srgb_lut()[index]
 }
 
 #[inline]

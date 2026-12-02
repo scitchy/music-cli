@@ -22,7 +22,8 @@ use crate::core::library::{LibraryEvent, index::deduplicate_roots};
 use crate::core::lyrics::{LyricsLoaded, LyricsRequest, LyricsState, spawn_lyrics_worker};
 use crate::core::queue::{QueueSource, QueueState};
 use crate::core::sc::worker::{
-    ScResolveRequest, ScResolveResponse, ScSearchRequest, ScSearchResponse,
+    ScBackendRequest, ScBackendResponse, ScLoginEvent, ScResolveRequest, ScResolveResponse,
+    ScSearchRequest, ScSearchResponse,
 };
 use crate::core::stream::youtube::{
     ResolveRequest, ResolveResponse, StreamRequest, StreamResult, find_js_runtime, find_yt_dlp,
@@ -128,17 +129,26 @@ pub struct App {
     sc_prefetch_tx: Sender<ScResolveRequest>,
     sc_resolve_rx: Receiver<ScResolveResponse>,
     sc_prefetch_rx: Receiver<ScResolveResponse>,
+    sc_login_tx: Sender<crate::core::sc::worker::ScLoginRequest>,
+    sc_login_rx: Receiver<ScLoginEvent>,
+    sc_backend_tx: Sender<ScBackendRequest>,
+    sc_backend_rx: Receiver<ScBackendResponse>,
     pending_stream_meta: Option<TrackMeta>,
 
     pub active_tab: SourceTab,
     radio_search: TextField,
     pub search_focused: bool,
     pub show_help: bool,
+    pub show_logs: bool,
+    pub log_lines: Vec<String>,
+    pub log_scroll: usize,
     pub show_settings: bool,
     pub show_folder_picker: bool,
     pub folder_input: TextField,
     pub show_proxy_picker: bool,
     pub proxy_input: TextField,
+    pub show_sc_token_picker: bool,
+    pub sc_token_input: TextField,
     pub folder_presets: Vec<(String, PathBuf)>,
     pub folder_preset_idx: usize,
     pub audio_devices: Vec<String>,
@@ -216,6 +226,8 @@ impl App {
         let (sc_resolve_tx, sc_resolve_rx) = crate::core::sc::worker::spawn_resolver("sc-resolve");
         let (sc_prefetch_tx, sc_prefetch_rx) =
             crate::core::sc::worker::spawn_resolver("sc-prefetch");
+        let (sc_login_tx, sc_login_rx) = crate::core::sc::worker::spawn_login();
+        let (sc_backend_tx, sc_backend_rx) = crate::core::sc::worker::spawn_backend();
         Self {
             saved_config: config.clone(),
             zen_hands: config.zen_hands,
@@ -273,16 +285,25 @@ impl App {
             sc_prefetch_tx,
             sc_resolve_rx,
             sc_prefetch_rx,
+            sc_login_tx,
+            sc_login_rx,
+            sc_backend_tx,
+            sc_backend_rx,
             pending_stream_meta: None,
             active_tab: SourceTab::Local,
             radio_search: TextField::default(),
             search_focused: false,
             show_help: false,
+            show_logs: false,
+            log_lines: Vec::new(),
+            log_scroll: 0,
             show_settings: false,
             show_folder_picker: false,
             folder_input: TextField::default(),
             show_proxy_picker: false,
             proxy_input: TextField::default(),
+            show_sc_token_picker: false,
+            sc_token_input: TextField::default(),
             folder_presets: Vec::new(),
             folder_preset_idx: 0,
             audio_devices: Vec::new(),
@@ -325,6 +346,8 @@ impl App {
         app.sc_search_tx = crossbeam_channel::bounded(1).0;
         app.sc_resolve_tx = crossbeam_channel::bounded(1).0;
         app.sc_prefetch_tx = crossbeam_channel::bounded(1).0;
+        app.sc_login_tx = crossbeam_channel::bounded(1).0;
+        app.sc_backend_tx = crossbeam_channel::bounded(1).0;
         (app, commands, events)
     }
 
@@ -363,7 +386,32 @@ impl App {
     }
 
     pub fn set_status(&mut self, msg: impl Into<String>) {
-        self.status_msg = Some((msg.into(), Instant::now()));
+        let message = msg.into();
+        crate::logging::info(&message);
+        self.status_msg = Some((message, Instant::now()));
+    }
+
+    pub fn open_logs(&mut self) {
+        self.refresh_logs();
+        self.show_logs = true;
+        self.hitboxes.invalidate();
+    }
+
+    pub fn close_logs(&mut self) {
+        self.show_logs = false;
+        self.hitboxes.invalidate();
+    }
+
+    pub fn refresh_logs(&mut self) {
+        self.log_lines = crate::logging::read_tail(2_000);
+        self.log_lines.push(String::new());
+        self.log_lines
+            .push(format!("файл: {}", crate::logging::log_path().display()));
+        self.log_scroll = usize::MAX / 2;
+    }
+
+    pub fn scroll_logs(&mut self, delta: isize) {
+        self.log_scroll = self.log_scroll.saturating_add_signed(delta);
     }
 
     pub fn current_track(&self) -> Option<&TrackMeta> {
@@ -411,6 +459,12 @@ impl App {
         }
         while let Ok(response) = self.sc_prefetch_rx.try_recv() {
             self.handle_sc_resolve(response);
+        }
+        while let Ok(event) = self.sc_login_rx.try_recv() {
+            self.handle_sc_login(event);
+        }
+        while let Ok(response) = self.sc_backend_rx.try_recv() {
+            self.handle_sc_backend(response);
         }
 
         // Downloads, helper installation and station discovery run on the auxiliary lane.
@@ -510,7 +564,15 @@ impl App {
                         }
                     }
                 }
-                AudioEvent::Error { message, .. } => {
+                AudioEvent::Error {
+                    message,
+                    recoverable,
+                } => {
+                    if recoverable {
+                        crate::logging::warn(format!("audio: {message}"));
+                    } else {
+                        crate::logging::error("audio", &message);
+                    }
                     self.set_status(message);
                 }
                 AudioEvent::SeekCompleted { request_id, .. } => {
@@ -530,6 +592,7 @@ impl App {
                     analysis,
                     message,
                 } => {
+                    crate::logging::error("audio-device", &message);
                     self.finish_device_switch(request_id, active, analysis, Some(message));
                 }
             }
@@ -721,11 +784,23 @@ impl App {
         }
     }
 
+    /// True while something on screen moves. When nothing does, the UI loop can
+    /// drop to a few frames per second and stay near zero CPU.
+    pub fn wants_animation(&self) -> bool {
+        self.snapshot.state == TransportState::Playing
+            || self.cover.angular_vel.abs() > 0.01
+            || self.cover.transition_t < 0.999
+            || self.graphics.is_busy()
+    }
+
     pub fn has_modal(&self) -> bool {
         self.show_settings
             || self.show_folder_picker
             || self.show_proxy_picker
+            || self.show_sc_token_picker
+            || self.sc.login_picker
             || self.show_help
+            || self.show_logs
             || self.ytm.account.dialog.is_some()
     }
 
@@ -806,6 +881,47 @@ impl App {
         }
     }
 
+    pub fn open_sc_token_picker(&mut self) {
+        self.hitboxes.invalidate();
+        self.search_focused = false;
+        self.sc.login_picker = false;
+        self.sc_token_input.clear();
+        self.show_sc_token_picker = true;
+    }
+
+    pub fn close_sc_token_picker(&mut self) {
+        self.show_sc_token_picker = false;
+        self.hitboxes.invalidate();
+    }
+
+    /// Проверить вставленный токен через `/me` и сохранить его при успехе.
+    pub fn apply_sc_token(&mut self) {
+        let token = self.sc_token_input.as_str().trim().to_string();
+        if token.is_empty() {
+            self.set_status("Вставь oauth_token SoundCloud");
+            return;
+        }
+        if self.sc.login_pending {
+            self.set_status("SoundCloud: проверка входа уже идёт");
+            return;
+        }
+        let proxy = self.config.soundcloud_proxy();
+        if self
+            .sc_login_tx
+            .try_send(crate::core::sc::worker::ScLoginRequest::Token { token, proxy })
+            .is_ok()
+        {
+            self.close_sc_token_picker();
+            self.sc.login_pending = true;
+            self.sc.login_status = Some("Проверяю токен SoundCloud…".to_string());
+            self.sc.error = None;
+            self.set_status("SoundCloud: проверяю токен…");
+        } else {
+            self.set_status("SoundCloud: вход уже запрошен");
+        }
+        self.hitboxes.invalidate();
+    }
+
     pub fn set_library_folder(&mut self, path: PathBuf) {
         let roots = match normalize_roots(&[path]) {
             Ok(roots) => roots,
@@ -871,14 +987,17 @@ impl App {
         }
         if tab == SourceTab::SoundCloud {
             self.show_split();
+            self.sc_refresh_profile();
             if self.config.soundcloud_proxy().is_none() {
                 self.set_status(
                     "SoundCloud: без прокси сервис обычно недоступен — O → SoundCloud → Прокси",
                 );
-            } else if !self.ytm.capabilities.helper {
-                self.set_status("SoundCloud: yt-dlp не найден — нажми I, чтобы установить");
+            } else if self.config.sc_token.is_none() {
+                self.set_status(
+                    "SoundCloud: / — поиск · L — вход · F2 — лента · F3 — плейлисты · F4 — лайки",
+                );
             } else {
-                self.set_status("SoundCloud: введи запрос и нажми enter");
+                self.set_status("SoundCloud: / — поиск · F2 — лента · F3 — плейлисты · F4 — лайки");
             }
         }
     }
@@ -948,13 +1067,13 @@ impl App {
                     );
                 }
             }
-            SourceTab::SoundCloud => self.play_sc_selection(),
+            SourceTab::SoundCloud => self.play_sc_current_view(),
         }
     }
 
     pub fn download_selected_yt(&mut self) {
         if self.active_tab == SourceTab::SoundCloud {
-            let Some(item) = self.sc.results.get(self.sc.selected).cloned() else {
+            let Some(item) = self.sc_current_item().cloned() else {
                 return;
             };
             let dest = self
@@ -1211,10 +1330,43 @@ impl App {
                 }
             }
             SourceTab::SoundCloud => {
-                let idx = self.sc.scroll + row;
-                if idx < self.sc.results.len() {
-                    self.sc.selected = idx;
-                    self.play_sc_selection();
+                use crate::core::sc::model::ScView;
+                match self.sc.view {
+                    ScView::Search => {
+                        let idx = self.sc.scroll + row;
+                        if idx < self.sc.results.len() {
+                            self.sc.selected = idx;
+                            self.play_sc_current_view();
+                        }
+                    }
+                    ScView::Feed => {
+                        let idx = self.sc.feed_scroll + row;
+                        if idx < self.sc.feed_tracks.len() {
+                            self.sc.feed_selected = idx;
+                            self.play_sc_current_view();
+                        }
+                    }
+                    ScView::Playlists => {
+                        let idx = self.sc.playlist_scroll + row;
+                        if idx < self.sc.playlists.len() {
+                            self.sc.playlist_selected = idx;
+                            self.sc_open_playlist(idx);
+                        }
+                    }
+                    ScView::PlaylistTracks => {
+                        let idx = self.sc.playlist_tracks_scroll + row;
+                        if idx < self.sc.playlist_tracks.len() {
+                            self.sc.playlist_tracks_selected = idx;
+                            self.play_sc_current_view();
+                        }
+                    }
+                    ScView::Likes => {
+                        let idx = self.sc.likes_scroll + row;
+                        if idx < self.sc.likes_tracks.len() {
+                            self.sc.likes_selected = idx;
+                            self.play_sc_current_view();
+                        }
+                    }
                 }
             }
         }

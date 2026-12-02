@@ -3,7 +3,7 @@ use crate::app::local::{EntryStatus, LocalLocation, LocalRowKey, LocalView};
 use crate::core::types::{SourceTab, format_time_ms};
 use crate::core::ym::model::YmTrackItem;
 use crate::ui::hitboxes::HitAction;
-use crate::ui::icons::fit_cells;
+use crate::ui::icons::{self, fit_cells};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -20,51 +20,52 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1), // Search + Sort
+            Constraint::Length(1), // Tab key hints
             Constraint::Length(1), // Thin divider
             Constraint::Min(3),    // Track / YouTube / Radio list
         ])
         .split(area);
 
     draw_search_and_sort(frame, app, chunks[0]);
+    draw_tab_hints(frame, app, chunks[1]);
 
-    let divider = "─".repeat(chunks[1].width as usize);
+    let divider = "─".repeat(chunks[2].width as usize);
     frame.render_widget(
         Paragraph::new(divider).style(Style::default().fg(Color::Rgb(42, 46, 56))),
-        chunks[1],
+        chunks[2],
     );
 
     match app.active_tab {
-        SourceTab::Local => draw_local(frame, app, chunks[2]),
+        SourceTab::Local => draw_local(frame, app, chunks[3]),
         SourceTab::YouTube => unreachable!(),
-        SourceTab::Yandex => draw_ym_list(frame, app, chunks[2]),
-        SourceTab::Radio => draw_radio_list(frame, app, chunks[2]),
-        SourceTab::SoundCloud => draw_sc_list(frame, app, chunks[2]),
+        SourceTab::Yandex => draw_ym_list(frame, app, chunks[3]),
+        SourceTab::Radio => draw_radio_list(frame, app, chunks[3]),
+        SourceTab::SoundCloud => draw_sc_list(frame, app, chunks[3]),
     }
 }
 
 fn draw_search_and_sort(frame: &mut Frame, app: &mut App, area: Rect) {
-    let right_hint = match app.active_tab {
-        SourceTab::Local => format!(
+    // Only the local tab shows persistent sort state here. Per-tab key hints
+    // live on their own row below so they never squeeze the search field.
+    let sort_hint = (app.active_tab == SourceTab::Local).then(|| {
+        format!(
             "сорт: {} {}",
             app.config.sort_field.label().to_lowercase(),
             app.config.sort_dir.arrow()
-        ),
-        SourceTab::YouTube => unreachable!(),
-        SourceTab::Yandex => {
-            "enter: играть · F1:поиск F2:волна F3:плейлисты F4:лайки · back:назад".to_string()
-        }
-        SourceTab::Radio => "enter: играть · b: ★".to_string(),
-        SourceTab::SoundCloud => "enter: играть · d: скачать · proxy: настройки (O)".to_string(),
-    };
-    let right_w = right_hint.width() as u16 + 1;
+        )
+    });
+    let right_w = sort_hint
+        .as_ref()
+        .map_or(0, |hint| icons::cells(hint) + 1)
+        .min(area.width.saturating_sub(10));
 
     let chunks = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Min(10), Constraint::Length(right_w)])
+        .constraints([Constraint::Min(0), Constraint::Length(right_w)])
         .split(area);
 
     app.hitboxes.add(chunks[0], HitAction::Search);
-    if app.active_tab == SourceTab::Local {
+    if right_w > 0 {
         app.hitboxes.add(chunks[1], HitAction::Sort);
     }
 
@@ -103,10 +104,86 @@ fn draw_search_and_sort(frame: &mut Frame, app: &mut App, area: Rect) {
     };
 
     frame.render_widget(Paragraph::new(search_line), chunks[0]);
-    frame.render_widget(
-        Paragraph::new(right_hint).style(Style::default().fg(Color::Rgb(130, 142, 162))),
-        chunks[1],
-    );
+    if let Some(hint) = sort_hint.filter(|_| right_w > 0) {
+        frame.render_widget(
+            Paragraph::new(fit_cells(&hint, right_w))
+                .style(Style::default().fg(Color::Rgb(130, 142, 162))),
+            chunks[1],
+        );
+    }
+}
+
+/// Подсказки по клавишам текущей вкладки.
+///
+/// Строка собирается из целых сегментов: если места не хватает, хвостовые
+/// подсказки не рисуются, а вёрстка поиска выше не сжимается.
+fn draw_tab_hints(frame: &mut Frame, app: &App, area: Rect) {
+    let hints: &[(&str, &str)] = match app.active_tab {
+        SourceTab::YouTube => return,
+        SourceTab::Local => &[
+            ("enter", "играть"),
+            ("F1-F4", "разделы"),
+            ("F5", "папка"),
+            ("/", "поиск"),
+            ("s", "сортировка"),
+            ("back", "назад"),
+        ],
+        SourceTab::Yandex => &[
+            ("enter", "играть"),
+            ("F1", "поиск"),
+            ("F2", "волна"),
+            ("F3", "плейлисты"),
+            ("F4", "лайки"),
+            ("L", "вход"),
+            ("back", "назад"),
+        ],
+        SourceTab::Radio => &[
+            ("enter", "играть"),
+            ("/", "поиск"),
+            ("b", "избранное"),
+            ("↑/↓", "выбор"),
+        ],
+        SourceTab::SoundCloud => &[
+            ("enter", "играть"),
+            ("F1", "поиск"),
+            ("F2", "лента"),
+            ("F3", "плейлисты"),
+            ("F4", "лайки"),
+            ("L", "вход"),
+            ("d", "скачать"),
+            ("back", "назад"),
+        ],
+    };
+
+    draw_hint_row(frame, area, hints);
+}
+
+/// Рисует строку подсказок из целых сегментов «клавиша действие».
+///
+/// Если места не хватает, хвостовые сегменты пропускаются целиком — так
+/// подсказки никогда не обрезаются посередине и не выходят за панель.
+pub(crate) fn draw_hint_row(frame: &mut Frame, area: Rect, hints: &[(&str, &str)]) {
+    let key_style = Style::default()
+        .fg(Color::Rgb(150, 161, 181))
+        .add_modifier(Modifier::BOLD);
+    let dim = Style::default().fg(Color::Rgb(85, 92, 108));
+    let mut spans = vec![Span::raw(" ")];
+    let mut used = 1u16;
+    for (index, (key, action)) in hints.iter().enumerate() {
+        let width = icons::cells(key) + 1 + icons::cells(action) + if index > 0 { 2 } else { 0 };
+        if used + width > area.width {
+            break;
+        }
+        if index > 0 {
+            spans.push(Span::styled("  ", dim));
+            used += 2;
+        }
+        spans.push(Span::styled(*key, key_style));
+        spans.push(Span::styled(" ", dim));
+        spans.push(Span::styled(*action, dim));
+        used += icons::cells(key) + 1 + icons::cells(action);
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 fn draw_local(frame: &mut Frame, app: &mut App, mut area: Rect) {
@@ -263,7 +340,7 @@ fn draw_local_list(frame: &mut Frame, app: &mut App, area: Rect) {
             if let Some(t) = row.track.and_then(|id| app.local_track(id)) {
                 let is_playing = playing_id == Some(t.id);
                 let prefix = if is_playing {
-                    "▶ "
+                    "► "
                 } else if is_selected {
                     "> "
                 } else {
@@ -449,36 +526,58 @@ fn draw_radio_list(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn draw_sc_list(frame: &mut Frame, app: &mut App, area: Rect) {
-    let (tracks, mut scroll) = (app.sc.results.as_slice(), app.sc.scroll);
-    if tracks.is_empty() {
-        let msg = if app.sc.busy {
-            "Ищу в SoundCloud…".to_string()
-        } else if let Some(error) = &app.sc.error {
-            error.clone()
-        } else if app.config.soundcloud_proxy().is_none() {
-            "SoundCloud обычно недоступен напрямую. Укажи HTTP/SOCKS5-прокси: O → SoundCloud → Прокси"
-                .to_string()
-        } else if !app.ytm.capabilities.helper {
-            "yt-dlp не найден — нажми I, чтобы установить".to_string()
-        } else {
-            "Введи запрос и нажми enter".to_string()
-        };
+    // Баннер входа: пока идёт импорт или ожидание закрытия браузера,
+    // показываем подсказку.
+    let area = if app.sc.login_pending {
+        let [banner, rest] =
+            Layout::vertical([Constraint::Length(2), Constraint::Min(1)]).areas(area);
         frame.render_widget(
             Paragraph::new(vec![
-                Line::from(""),
                 Line::from(Span::styled(
-                    msg,
-                    Style::default().fg(Color::Rgb(110, 118, 134)),
+                    format!("Вход в SoundCloud — {}", app.sc_browser_label()),
+                    Style::default()
+                        .fg(Color::Rgb(255, 125, 139))
+                        .add_modifier(Modifier::BOLD),
                 )),
-            ])
-            .wrap(Wrap { trim: false }),
-            area,
+                Line::from(Span::styled(
+                    app.sc.login_status.clone().unwrap_or_else(|| {
+                        "Заверши вход в браузере; если нужно — закрой его".to_string()
+                    }),
+                    Style::default().fg(Color::Rgb(190, 198, 212)),
+                )),
+            ]),
+            banner,
         );
-        return;
+        rest
+    } else {
+        area
+    };
+
+    use crate::core::sc::model::ScView;
+    match app.sc.view {
+        ScView::Search => draw_sc_search_view(frame, app, area),
+        ScView::Feed => draw_sc_feed_view(frame, app, area),
+        ScView::Playlists | ScView::PlaylistTracks => draw_sc_playlists_view(frame, app, area),
+        ScView::Likes => draw_sc_likes_view(frame, app, area),
     }
-    draw_sc_track_list(frame, area, tracks, app.sc.selected, &mut scroll);
-    app.sc.scroll = scroll;
-    let visible = area.height.min(tracks.len().saturating_sub(scroll) as u16);
+}
+
+fn sc_empty(frame: &mut Frame, area: Rect, msg: &str) {
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::from(""),
+            Line::from(Span::styled(
+                msg.to_string(),
+                Style::default().fg(Color::Rgb(110, 118, 134)),
+            )),
+        ])
+        .wrap(Wrap { trim: false }),
+        area,
+    );
+}
+
+fn sc_hitbox(app: &mut App, area: Rect, len: usize, scroll: usize) {
+    let visible = area.height.min(len.saturating_sub(scroll) as u16);
     if visible > 0 {
         app.hitboxes.add(
             Rect {
@@ -488,6 +587,177 @@ fn draw_sc_list(frame: &mut Frame, app: &mut App, area: Rect) {
             HitAction::TrackList,
         );
     }
+}
+
+fn draw_sc_search_view(frame: &mut Frame, app: &mut App, area: Rect) {
+    let (tracks, mut scroll) = (app.sc.results.as_slice(), app.sc.scroll);
+    if tracks.is_empty() {
+        let msg = if app.sc.busy {
+            "Ищу в SoundCloud…".to_string()
+        } else if let Some(error) = &app.sc.error {
+            error.clone()
+        } else if app.config.soundcloud_proxy().is_none() {
+            "SoundCloud обычно недоступен напрямую. Укажи HTTP/SOCKS5-прокси: O → SoundCloud → Прокси"
+                .to_string()
+        } else {
+            "Введи запрос и нажми enter · F2 лента · F3 плейлисты · F4 лайки".to_string()
+        };
+        sc_empty(frame, area, &msg);
+        return;
+    }
+    draw_sc_track_list(frame, area, tracks, app.sc.selected, &mut scroll);
+    let len = tracks.len();
+    app.sc.scroll = scroll;
+    sc_hitbox(app, area, len, scroll);
+}
+
+fn draw_sc_feed_view(frame: &mut Frame, app: &mut App, area: Rect) {
+    let (tracks, mut scroll) = (app.sc.feed_tracks.as_slice(), app.sc.feed_scroll);
+    if tracks.is_empty() {
+        let msg = if app.sc.pending_backend {
+            "Загружаю ленту…".to_string()
+        } else if let Some(error) = &app.sc.error {
+            error.clone()
+        } else if app.config.sc_token.is_none() {
+            "Для ленты нужен вход в SoundCloud, нажми L".to_string()
+        } else {
+            "Лента пуста — нет подписок".to_string()
+        };
+        sc_empty(frame, area, &msg);
+        return;
+    }
+    draw_sc_track_list(frame, area, tracks, app.sc.feed_selected, &mut scroll);
+    let len = tracks.len();
+    app.sc.feed_scroll = scroll;
+    sc_hitbox(app, area, len, scroll);
+}
+
+fn draw_sc_likes_view(frame: &mut Frame, app: &mut App, area: Rect) {
+    let (tracks, mut scroll) = (app.sc.likes_tracks.as_slice(), app.sc.likes_scroll);
+    if tracks.is_empty() {
+        let msg = if app.sc.pending_backend {
+            "Загружаю лайки…".to_string()
+        } else if let Some(error) = &app.sc.error {
+            error.clone()
+        } else if app.config.sc_token.is_none() {
+            "Для лайков нужен вход в SoundCloud, нажми L".to_string()
+        } else {
+            "Лайков нет".to_string()
+        };
+        sc_empty(frame, area, &msg);
+        return;
+    }
+    draw_sc_track_list(frame, area, tracks, app.sc.likes_selected, &mut scroll);
+    let len = tracks.len();
+    app.sc.likes_scroll = scroll;
+    sc_hitbox(app, area, len, scroll);
+}
+
+fn draw_sc_playlists_view(frame: &mut Frame, app: &mut App, area: Rect) {
+    use crate::core::sc::model::ScView;
+    if app.sc.view == ScView::PlaylistTracks {
+        let area = if let Some(title) = &app.sc.open_playlist {
+            let [head, rest] =
+                Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    format!("  ► {title}"),
+                    Style::default()
+                        .fg(Color::Rgb(190, 198, 212))
+                        .add_modifier(Modifier::BOLD),
+                ))),
+                head,
+            );
+            rest
+        } else {
+            area
+        };
+        let (tracks, mut scroll) = (
+            app.sc.playlist_tracks.as_slice(),
+            app.sc.playlist_tracks_scroll,
+        );
+        if tracks.is_empty() {
+            let msg = if app.sc.pending_backend {
+                "Загружаю плейлист…".to_string()
+            } else if let Some(error) = &app.sc.error {
+                error.clone()
+            } else {
+                "Плейлист пуст".to_string()
+            };
+            sc_empty(frame, area, &msg);
+            return;
+        }
+        draw_sc_track_list(
+            frame,
+            area,
+            tracks,
+            app.sc.playlist_tracks_selected,
+            &mut scroll,
+        );
+        let len = tracks.len();
+        app.sc.playlist_tracks_scroll = scroll;
+        sc_hitbox(app, area, len, scroll);
+        return;
+    }
+
+    if app.sc.playlists.is_empty() {
+        let msg = if app.sc.pending_backend {
+            "Загружаю плейлисты…".to_string()
+        } else if let Some(error) = &app.sc.error {
+            error.clone()
+        } else if app.config.sc_token.is_none() {
+            "Для плейлистов нужен вход в SoundCloud, нажми L".to_string()
+        } else {
+            "Плейлистов нет — своих и лайкнутых".to_string()
+        };
+        sc_empty(frame, area, &msg);
+        return;
+    }
+
+    let visible_h = area.height as usize;
+    if visible_h > 0 {
+        if app.sc.playlist_selected < app.sc.playlist_scroll {
+            app.sc.playlist_scroll = app.sc.playlist_selected;
+        } else if app.sc.playlist_selected >= app.sc.playlist_scroll + visible_h {
+            app.sc.playlist_scroll = app.sc.playlist_selected + 1 - visible_h;
+        }
+    }
+
+    let total_w = area.width as usize;
+    let items: Vec<ListItem> = app
+        .sc
+        .playlists
+        .iter()
+        .skip(app.sc.playlist_scroll)
+        .take(visible_h.max(1))
+        .enumerate()
+        .map(|(off, playlist)| {
+            let abs = app.sc.playlist_scroll + off;
+            let is_sel = abs == app.sc.playlist_selected;
+            let prefix = if is_sel { "> " } else { "  " };
+            let right = format!("  {} треков ", playlist.track_count);
+            let label = format!("{} — {}", playlist.title, playlist.author);
+            let left_budget = total_w.saturating_sub(right.width() + 2);
+            let clipped = fit_cells(&label, left_budget as u16).to_string();
+            let row = format!("{clipped}{right}");
+            let style = if is_sel {
+                Style::default().fg(Color::Rgb(255, 125, 139))
+            } else {
+                Style::default()
+            };
+            ListItem::new(Line::from(vec![
+                Span::styled(prefix, style),
+                Span::styled(row, style),
+            ]))
+        })
+        .collect();
+    let hit_area = Rect {
+        height: area.height.min(items.len() as u16),
+        ..area
+    };
+    let mut state = ListState::default();
+    frame.render_stateful_widget(List::new(items), area, &mut state);
+    app.hitboxes.add(hit_area, HitAction::TrackList);
 }
 
 fn draw_sc_track_list(
@@ -748,6 +1018,70 @@ fn draw_ym_likes_view(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     draw_ym_track_list(frame, area, tracks, app.ym.likes_selected, &mut scroll);
     app.ym.likes_scroll = scroll;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::App;
+    use crate::config::AppConfig;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn render(app: &mut App, width: u16, height: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let row = usize::from(width);
+        buffer
+            .content()
+            .chunks(row)
+            .map(|cells| cells.iter().map(|cell| cell.symbol()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn every_source_tab_shows_fitting_key_hints_on_their_own_row() {
+        for tab in [
+            SourceTab::Local,
+            SourceTab::YouTube,
+            SourceTab::Yandex,
+            SourceTab::Radio,
+            SourceTab::SoundCloud,
+        ] {
+            let (mut app, _commands, _events) = App::for_test(AppConfig::default());
+            app.switch_tab(tab);
+            let lines = render(&mut app, 180, 30);
+            let hint = lines
+                .iter()
+                .find(|line| line.contains("enter") && line.contains("играть"))
+                .unwrap_or_else(|| panic!("{tab:?}: нет строки подсказок\n{lines:#?}"));
+            let expected = match tab {
+                SourceTab::Local | SourceTab::YouTube => "  F1-F4 разделы",
+                SourceTab::Radio => "  / поиск",
+                SourceTab::Yandex | SourceTab::SoundCloud => "  F1 поиск",
+            };
+            assert!(hint.contains(expected), "{tab:?}: {hint:?}");
+        }
+    }
+
+    #[test]
+    fn hints_never_overlap_the_search_placeholder_on_a_narrow_pane() {
+        let (mut app, _commands, _events) = App::for_test(AppConfig::default());
+        app.switch_tab(SourceTab::Yandex);
+        let lines = render(&mut app, 60, 30);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("enter") && line.contains("играть"))
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.contains("Яндекс Музыке") && line.contains("F1 поиск")),
+            "подсказки наложились на поиск:\n{lines:#?}"
+        );
+    }
 }
 
 /// Общий рендер списка треков (поиск, волна, плейлист, лайки).

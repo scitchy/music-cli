@@ -163,9 +163,12 @@ impl From<RawTrack> for YmTrackItem {
                 .join(", ")
         };
         let album_id = track.albums.first().map(|album| album.id);
-        let cover = track
-            .cover_uri
-            .or_else(|| track.albums.first().and_then(|album| album.cover_uri.clone()));
+        let cover = track.cover_uri.or_else(|| {
+            track
+                .albums
+                .first()
+                .and_then(|album| album.cover_uri.clone())
+        });
         Self {
             id: track.id,
             album_id,

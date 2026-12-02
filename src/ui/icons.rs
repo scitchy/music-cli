@@ -15,12 +15,12 @@ impl ControlIcons {
     pub fn for_set(set: IconSet) -> Self {
         match set {
             IconSet::Unicode => Self {
-                repeat: ["↻", "↻", "①"],
-                volume: ["◀×", "◀)", "◀))"],
-                shuffle: ["⇉", "⤨"],
-                previous: "|◀",
-                play: "▶",
-                next: "▶|",
+                repeat: ["-", "∞", "1"],
+                volume: ["◄×", "◄)", "◄))"],
+                shuffle: ["→", "↔"],
+                previous: "|◄",
+                play: "►",
+                next: "►|",
             },
             IconSet::Ascii => Self {
                 repeat: ["-", "R", "1"],
@@ -88,16 +88,16 @@ mod tests {
         let unicode = ControlIcons::for_set(IconSet::Unicode);
         let ascii = ControlIcons::for_set(IconSet::Ascii);
         let modes = [RepeatMode::Off, RepeatMode::All, RepeatMode::One];
-        assert_eq!(modes.map(|mode| unicode.repeat(mode)), ["↻", "↻", "①"]);
+        assert_eq!(modes.map(|mode| unicode.repeat(mode)), ["-", "∞", "1"]);
         assert_eq!(modes.map(|mode| ascii.repeat(mode)), ["-", "R", "1"]);
         assert_eq!(
             [false, true].map(|state| unicode.shuffle(state)),
-            ["⇉", "⤨"]
+            ["→", "↔"]
         );
         assert_eq!([false, true].map(|state| ascii.shuffle(state)), ["--", "X"]);
         assert_eq!(
             [0, 25, 100].map(|pct| unicode.volume(pct)),
-            ["◀× 0%", "◀) 25%", "◀)) 100%"]
+            ["◄× 0%", "◄) 25%", "◄)) 100%"]
         );
         assert_eq!(
             [0, 25, 100].map(|pct| ascii.volume(pct)),

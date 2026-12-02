@@ -17,12 +17,18 @@ pub enum SettingsAction {
     OutputMode,
     InstallHelper,
     SoundCloudProxy,
+    ScBrowser,
+    ScLoginImport,
+    ScLoginToken,
+    ScLoginBrowser,
+    ScLogout,
     YtmAccount(AccountAction),
     PlayerView,
     Visualizer,
     CoverMode,
     GlyphMode,
     Icons,
+    Logs,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -298,6 +304,56 @@ fn rows(app: &App) -> Vec<Row> {
         "sc_hint",
         "HTTP / SOCKS5 · только для SoundCloud",
     ));
+    rows.push(Row::action(
+        SettingsAction::ScBrowser,
+        format!("Браузер · {} [B]", app.sc_browser_label()),
+    ));
+    rows.push(Row::info(
+        "sc_browser_hint",
+        "из него берутся cookies · B — сменить",
+    ));
+    let account_label = match &app.sc.user {
+        Some(user) => format!(
+            "Аккаунт · {} ({} лайков, {} плейлистов)",
+            user.username, user.likes_count, user.playlist_count
+        ),
+        None => app.config.sc_username.as_ref().map_or_else(
+            || "Аккаунт · вход не выполнен".to_string(),
+            |name| format!("Аккаунт · {name}"),
+        ),
+    };
+    rows.push(Row::info("sc_account", account_label));
+    let mut import_row = Row::action(
+        SettingsAction::ScLoginImport,
+        format!("Импорт cookies из {}", app.sc_browser_label()),
+    );
+    import_row.pending = app.sc.login_pending;
+    rows.push(import_row);
+    let mut browser_row = Row::action(
+        SettingsAction::ScLoginBrowser,
+        format!(
+            "Войти через {} (закрыть после входа)",
+            app.sc_browser_label()
+        ),
+    );
+    browser_row.pending = app.sc.login_pending;
+    rows.push(browser_row);
+    let mut token_row = Row::action(
+        SettingsAction::ScLoginToken,
+        if app.config.sc_token.is_some() {
+            "Сменить аккаунт (вставить токен)"
+        } else {
+            "Войти по токену (вставить)"
+        },
+    );
+    token_row.pending = app.sc.login_pending;
+    rows.push(token_row);
+    if app.config.sc_token.is_some() {
+        rows.push(Row::action(SettingsAction::ScLogout, "Выйти из SoundCloud"));
+    }
+    if let Some(status) = &app.sc.login_status {
+        rows.push(Row::info("sc_login_status", status.clone()));
+    }
 
     rows.push(Row::section("Интерфейс"));
     rows.extend([
@@ -326,6 +382,15 @@ fn rows(app: &App) -> Vec<Row> {
         ),
     ]);
     rows.push(Row::info("graphics", app.graphics.caps().description()));
+    rows.push(Row::section("Диагностика"));
+    rows.push(Row::action(
+        SettingsAction::Logs,
+        "Открыть логи (почему закрылось) [F12]",
+    ));
+    rows.push(Row::info(
+        "log_path",
+        crate::logging::log_path().display().to_string(),
+    ));
     rows
 }
 
@@ -364,12 +429,30 @@ pub fn activate(app: &mut App, action: SettingsAction) {
         SettingsAction::InstallHelper if !app.ytm.capabilities.helper => app.install_yt_dlp(),
         SettingsAction::InstallHelper => {}
         SettingsAction::SoundCloudProxy => app.open_proxy_picker(),
+        SettingsAction::ScBrowser => app.sc_cycle_browser(1),
+        SettingsAction::ScLoginImport => {
+            app.close_settings();
+            app.sc_import_cookies();
+        }
+        SettingsAction::ScLoginToken => {
+            app.close_settings();
+            app.sc_open_token_login();
+        }
+        SettingsAction::ScLoginBrowser => {
+            app.close_settings();
+            app.sc_start_login();
+        }
+        SettingsAction::ScLogout => app.sc_logout(),
         SettingsAction::YtmAccount(action) => app.ytm_account_action(action),
         SettingsAction::PlayerView => app.cycle_player_view(),
         SettingsAction::Visualizer => app.cycle_visualizer_mode(),
         SettingsAction::CoverMode => app.cycle_cover_mode(),
         SettingsAction::GlyphMode => app.cycle_glyph_palette(),
         SettingsAction::Icons => app.toggle_icon_set(),
+        SettingsAction::Logs => {
+            app.close_settings();
+            app.open_logs();
+        }
     }
 }
 
@@ -529,7 +612,7 @@ mod tests {
 
         key(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT);
         key(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT);
-        assert_eq!(focused(&app), SettingsAction::Icons);
+        assert_eq!(focused(&app), SettingsAction::Logs);
         terminal.draw(|frame| draw_ui(frame, &mut app)).unwrap();
         let rows_before = rows(&app);
         let stable_top = app.settings.top.clone().unwrap();
@@ -541,7 +624,7 @@ mod tests {
             rows_after[app.settings.first_row(&rows_after)].id,
             stable_top
         );
-        assert_eq!(focused(&app), SettingsAction::Icons);
+        assert_eq!(focused(&app), SettingsAction::Logs);
     }
 
     #[test]

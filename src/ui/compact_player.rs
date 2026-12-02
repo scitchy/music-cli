@@ -83,7 +83,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     let play = if app.snapshot.state == TransportState::Playing {
         " Ⅱ "
     } else {
-        " ▶ "
+        " ► "
     };
     for (rect, label, action) in [
         (cols[2], " |‹ ", HitAction::Previous),

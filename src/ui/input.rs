@@ -25,6 +25,8 @@ pub fn handle_event(app: &mut App, evt: Event) {
                 }
             } else if app.show_folder_picker {
                 app.folder_input.insert(&text);
+            } else if app.show_sc_token_picker {
+                app.sc_token_input.insert(&text);
             } else if app.show_proxy_picker {
                 app.proxy_input.insert(&text);
             } else if app.search_focused && !app.has_modal() {
@@ -43,6 +45,44 @@ fn refresh_local_search(app: &mut App) {
 }
 
 fn handle_key(app: &mut App, key: KeyEvent) {
+    if app.show_logs {
+        match command_key(key) {
+            Some(KeyCode::Esc | KeyCode::F(12)) => app.close_logs(),
+            Some(KeyCode::Up | KeyCode::Char('k' | 'K')) => app.scroll_logs(-1),
+            Some(KeyCode::Down | KeyCode::Char('j' | 'J')) => app.scroll_logs(1),
+            Some(KeyCode::PageUp) => app.scroll_logs(-15),
+            Some(KeyCode::PageDown) => app.scroll_logs(15),
+            Some(KeyCode::Home) => app.scroll_logs(isize::MIN / 2),
+            Some(KeyCode::End) => app.scroll_logs(isize::MAX / 2),
+            Some(KeyCode::Char('r' | 'R')) => app.refresh_logs(),
+            _ => {}
+        }
+        return;
+    }
+
+    if app.sc.login_picker {
+        match command_key(key) {
+            Some(KeyCode::Esc) => app.sc_close_login(),
+            Some(KeyCode::Up | KeyCode::Char('k' | 'K')) => app.sc_move_login_choice(-1),
+            Some(KeyCode::Down | KeyCode::Char('j' | 'J')) => app.sc_move_login_choice(1),
+            Some(KeyCode::Left | KeyCode::Char('h' | 'H')) => app.sc_cycle_browser(-1),
+            Some(KeyCode::Right | KeyCode::Char('l' | 'L')) => app.sc_cycle_browser(1),
+            Some(KeyCode::Enter) => app.sc_activate_login(),
+            _ => {}
+        }
+        return;
+    }
+
+    if app.show_sc_token_picker {
+        app.sc_token_input.handle_key(key);
+        match command_key(key) {
+            Some(KeyCode::Esc) => app.close_sc_token_picker(),
+            Some(KeyCode::Enter) => app.apply_sc_token(),
+            _ => {}
+        }
+        return;
+    }
+
     if app.show_folder_picker {
         app.folder_input.handle_key(key);
     }
@@ -113,7 +153,9 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 KeyCode::Char('m' | 'M') => Some(SettingsAction::OutputMode),
                 KeyCode::Char('i' | 'I') => Some(SettingsAction::InstallHelper),
                 KeyCode::Char('p' | 'P') => Some(SettingsAction::SoundCloudProxy),
+                KeyCode::Char('b' | 'B') => Some(SettingsAction::ScBrowser),
                 KeyCode::Char('a' | 'A') => Some(SettingsAction::Icons),
+                KeyCode::F(12) => Some(SettingsAction::Logs),
                 KeyCode::Enter => Some(settings::focused(app)),
                 _ => None,
             };
@@ -137,6 +179,11 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 }
             }
         }
+        return;
+    }
+
+    if command_key(key) == Some(KeyCode::F(12)) {
+        app.open_logs();
         return;
     }
 
@@ -219,6 +266,28 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         }
     }
 
+    if app.active_tab == SourceTab::SoundCloud && app.view_mode == PlayerView::Split {
+        match code {
+            KeyCode::F(1) => {
+                app.sc_switch_view(crate::core::sc::model::ScView::Search);
+                return;
+            }
+            KeyCode::F(2) => {
+                app.sc_switch_view(crate::core::sc::model::ScView::Feed);
+                return;
+            }
+            KeyCode::F(3) => {
+                app.sc_switch_view(crate::core::sc::model::ScView::Playlists);
+                return;
+            }
+            KeyCode::F(4) => {
+                app.sc_switch_view(crate::core::sc::model::ScView::Likes);
+                return;
+            }
+            _ => {}
+        }
+    }
+
     match code {
         KeyCode::Char('q') | KeyCode::Char('Q') => app.should_quit = true,
         KeyCode::Char('?' | ',') => {
@@ -252,6 +321,15 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                             _ => app.play_ym_current_view(),
                         }
                     }
+                    SourceTab::SoundCloud => {
+                        use crate::core::sc::model::ScView;
+                        match app.sc.view {
+                            ScView::Playlists if !app.sc.playlists.is_empty() => {
+                                app.sc_open_playlist(app.sc.playlist_selected);
+                            }
+                            _ => app.play_sc_current_view(),
+                        }
+                    }
                     _ => app.play_current_tab_selection(),
                 }
             }
@@ -263,7 +341,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                     SourceTab::YouTube => app.ytm_back(),
                     SourceTab::Yandex => app.ym_back(),
                     SourceTab::Radio => {}
-                    SourceTab::SoundCloud => {}
+                    SourceTab::SoundCloud => app.sc_back(),
                 }
             }
         }
@@ -299,7 +377,16 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                     }
                 }
                 SourceTab::Radio => app.radio_selected = 0,
-                SourceTab::SoundCloud => app.sc.selected = 0,
+                SourceTab::SoundCloud => {
+                    use crate::core::sc::model::ScView;
+                    match app.sc.view {
+                        ScView::Search => app.sc.selected = 0,
+                        ScView::Feed => app.sc.feed_selected = 0,
+                        ScView::Playlists => app.sc.playlist_selected = 0,
+                        ScView::PlaylistTracks => app.sc.playlist_tracks_selected = 0,
+                        ScView::Likes => app.sc.likes_selected = 0,
+                    }
+                }
             }
         }
         KeyCode::End => {
@@ -333,8 +420,26 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 SourceTab::Radio if !app.radio_stations.is_empty() => {
                     app.radio_selected = app.radio_stations.len() - 1;
                 }
-                SourceTab::SoundCloud if !app.sc.results.is_empty() => {
-                    app.sc.selected = app.sc.results.len() - 1;
+                SourceTab::SoundCloud => {
+                    use crate::core::sc::model::ScView;
+                    match app.sc.view {
+                        ScView::Search if !app.sc.results.is_empty() => {
+                            app.sc.selected = app.sc.results.len() - 1;
+                        }
+                        ScView::Feed if !app.sc.feed_tracks.is_empty() => {
+                            app.sc.feed_selected = app.sc.feed_tracks.len() - 1;
+                        }
+                        ScView::Playlists if !app.sc.playlists.is_empty() => {
+                            app.sc.playlist_selected = app.sc.playlists.len() - 1;
+                        }
+                        ScView::PlaylistTracks if !app.sc.playlist_tracks.is_empty() => {
+                            app.sc.playlist_tracks_selected = app.sc.playlist_tracks.len() - 1;
+                        }
+                        ScView::Likes if !app.sc.likes_tracks.is_empty() => {
+                            app.sc.likes_selected = app.sc.likes_tracks.len() - 1;
+                        }
+                        _ => {}
+                    }
                 }
                 _ => {}
             }
@@ -388,11 +493,11 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('3') => app.switch_tab(SourceTab::Radio),
         KeyCode::Char('4') => app.switch_tab(SourceTab::Yandex),
         KeyCode::Char('5') => app.switch_tab(SourceTab::SoundCloud),
-        KeyCode::Char('l' | 'L')
-            if app.active_tab == SourceTab::Yandex && app.view_mode == PlayerView::Split =>
-        {
-            app.ym_start_login()
-        }
+        KeyCode::Char('l' | 'L') if app.view_mode == PlayerView::Split => match app.active_tab {
+            SourceTab::SoundCloud => app.sc_open_login(),
+            SourceTab::Yandex => app.ym_start_login(),
+            _ => {}
+        },
         _ => {}
     }
 }
@@ -412,6 +517,11 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
     };
     let target = app.hitboxes.hit(point, modal).cloned();
     if modal && scroll != 0 {
+        if app.show_logs {
+            app.scroll_logs(scroll * 3);
+            app.hitboxes.invalidate();
+            return;
+        }
         if app.ytm.account.dialog.is_some() {
             crate::ui::ytm_account::scroll(app, scroll);
             app.hitboxes.invalidate();
@@ -447,7 +557,7 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
         match target.action {
             HitAction::Settings(action) => settings::activate(app, action),
             HitAction::Back10 => app.seek_relative_ms(-10_000),
-            HitAction::Previous => app.prev_track(),
+            HitAction::Previous => app.previous_track_button(),
             HitAction::PlayPause => app.toggle_pause(),
             HitAction::Next => app.next_track(),
             HitAction::Forward10 => app.seek_relative_ms(10_000),
@@ -510,7 +620,8 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
 mod tests {
     use super::*;
     use crate::config::AppConfig;
-    use crate::core::types::VisualizerMode;
+    use crate::core::queue::QueueSource;
+    use crate::core::types::{TransportState, VisualizerMode};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -529,6 +640,38 @@ mod tests {
                 modifiers: KeyModifiers::NONE,
             }),
         );
+    }
+
+    #[test]
+    fn transport_arrows_switch_tracks_even_after_a_long_listen() {
+        let (mut app, _commands, _events) = App::for_test(AppConfig::default());
+        app.queue.replace(
+            vec![
+                (1, QueueSource::Local),
+                (2, QueueSource::Local),
+                (3, QueueSource::Local),
+            ],
+            0,
+            false,
+        );
+        app.view_mode = PlayerView::Split;
+        let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        click(&mut app, HitAction::Next);
+        assert_eq!(app.queue.position(), Some(1));
+
+        // Прошло больше трёх секунд: кнопка «назад» всё равно переключает
+        // трек, а не перематывает текущий.
+        app.snapshot.position_ms = 10_000;
+        app.snapshot.seekable = true;
+        app.snapshot.state = TransportState::Playing;
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        click(&mut app, HitAction::Previous);
+        assert_eq!(app.queue.position(), Some(0));
     }
 
     #[test]
@@ -946,5 +1089,80 @@ mod local_tests {
         }
         assert_eq!(fs::read(imported).unwrap(), original);
         assert!(!json.exists());
+    }
+
+    #[test]
+    fn sc_token_login_opens_masked_modal_and_routes_paste() {
+        let (mut app, _commands, _events) = App::for_test(AppConfig::default());
+        press(&mut app, KeyCode::Char('5'));
+        press(&mut app, KeyCode::Char('L'));
+        assert!(app.sc.login_picker);
+        assert!(!app.show_sc_token_picker);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert!(!app.sc.login_picker);
+        assert!(app.show_sc_token_picker);
+        handle_event(&mut app, Event::Paste("2-secret-token".into()));
+        assert_eq!(app.sc_token_input.as_str(), "2-secret-token");
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(rendered.contains("SoundCloud — вход по токену"));
+        assert!(!rendered.contains("2-secret-token"));
+        assert!(rendered.contains("•"));
+
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.show_sc_token_picker);
+    }
+
+    #[test]
+    fn sc_login_picker_cycles_browser_and_moves_between_options() {
+        let (mut app, _commands, _events) = App::for_test(AppConfig::default());
+        press(&mut app, KeyCode::Char('5'));
+        press(&mut app, KeyCode::Char('L'));
+        assert!(app.sc.login_picker);
+        assert_eq!(app.sc.login_choice, 0);
+        assert_eq!(app.sc_browser_label(), "Opera");
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(rendered.contains("SoundCloud — вход"));
+        assert!(rendered.contains("‹ Opera ›"));
+        assert!(rendered.contains("Импорт cookies из браузера"));
+        assert!(rendered.contains("Войти через браузер"));
+        assert!(rendered.contains("Вставить oauth_token"));
+
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.sc_browser_label(), "Vivaldi");
+        press(&mut app, KeyCode::Left);
+        assert_eq!(app.sc_browser_label(), "Opera");
+
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.sc.login_choice, 2);
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.sc.login_choice, 1);
+
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.sc.login_picker);
     }
 }

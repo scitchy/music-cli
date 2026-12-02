@@ -21,7 +21,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
@@ -103,6 +103,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
     if app.ytm.account.dialog.is_some() {
         ytm_account::draw(frame, app, area);
+    } else if app.sc.login_picker {
+        draw_sc_login_picker(frame, app, area);
+    } else if app.show_sc_token_picker {
+        draw_sc_token_picker(frame, app, area);
     } else if app.show_proxy_picker {
         draw_proxy_picker(frame, app, area);
     } else if app.show_folder_picker {
@@ -111,6 +115,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         settings::draw_settings_overlay(frame, app, area);
     } else if app.show_help {
         draw_help_overlay(frame, area, app.active_tab);
+    } else if app.show_logs {
+        draw_logs_overlay(frame, app, area);
     }
 }
 
@@ -155,8 +161,18 @@ fn draw_source_header(frame: &mut Frame, app: &mut App, area: Rect) {
         SourceTab::Yandex => app.ym.results.len().to_string(),
         SourceTab::Radio if app.radio_busy => "Загрузка…".into(),
         SourceTab::Radio => app.radio_stations.len().to_string(),
-        SourceTab::SoundCloud if app.sc.busy => "Загрузка…".into(),
-        SourceTab::SoundCloud => app.sc.results.len().to_string(),
+        SourceTab::SoundCloud if app.sc.busy || app.sc.pending_backend => "Загрузка…".into(),
+        SourceTab::SoundCloud => {
+            use crate::core::sc::model::ScView;
+            match app.sc.view {
+                ScView::Search => app.sc.results.len(),
+                ScView::Feed => app.sc.feed_tracks.len(),
+                ScView::Playlists => app.sc.playlists.len(),
+                ScView::PlaylistTracks => app.sc.playlist_tracks.len(),
+                ScView::Likes => app.sc.likes_tracks.len(),
+            }
+            .to_string()
+        }
     };
     let width = icons::cells(&count);
     if area.width >= 35_u16.saturating_add(width) {
@@ -229,6 +245,49 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(text), area);
 }
 
+fn draw_logs_overlay(frame: &mut Frame, app: &mut App, area: Rect) {
+    use unicode_width::UnicodeWidthStr;
+
+    let popup = centered_rect(96, 88, area);
+    frame.render_widget(Clear, popup);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Rgb(90, 100, 120)))
+        .title(" Логи · F12/Esc закрыть · ↑/↓ PgUp/PgDn прокрутка · R обновить ")
+        .title_style(
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        );
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let width = usize::from(inner.width);
+    let wrapped: usize = app
+        .log_lines
+        .iter()
+        .map(|line| line.width().div_ceil(width).max(1))
+        .sum();
+    let max_scroll = wrapped.saturating_sub(usize::from(inner.height));
+    let scroll = app.log_scroll.min(max_scroll);
+    app.log_scroll = scroll;
+
+    let lines: Vec<Line> = app
+        .log_lines
+        .iter()
+        .map(|line| Line::from(line.clone()))
+        .collect();
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .scroll((scroll.min(u16::MAX as usize) as u16, 0)),
+        inner,
+    );
+}
+
 fn draw_help_overlay(frame: &mut Frame, area: Rect, tab: SourceTab) {
     let popup = centered_rect(64, 68, area);
     frame.render_widget(Clear, popup);
@@ -245,6 +304,8 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, tab: SourceTab) {
         Line::from(""),
         if tab == SourceTab::YouTube {
             Line::from("  F1–F4  Главная / Навигатор / Библиотека / Лайки")
+        } else if tab == SourceTab::SoundCloud {
+            Line::from("  F1–F4  Поиск / Лента / Плейлисты / Лайки")
         } else {
             Line::from("  1 / 2 / 3 / 4 / 5  локальные / youtube / радио / яндекс / soundcloud")
         },
@@ -265,7 +326,7 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, tab: SourceTab) {
         if tab == SourceTab::Yandex {
             Line::from("  L                 вход в Яндекс Музыку (полные треки)")
         } else if tab == SourceTab::SoundCloud {
-            Line::from("  O → SoundCloud    прокси для SoundCloud (HTTP / SOCKS5)")
+            Line::from("  L                 вход в SoundCloud по токену · O → SoundCloud — прокси")
         } else {
             Line::from("")
         },
@@ -273,6 +334,7 @@ fn draw_help_overlay(frame: &mut Frame, area: Rect, tab: SourceTab) {
         Line::from("  o                 настройки (выбор ЦАП / WASAPI Shared & Exclusive)"),
         #[cfg(not(windows))]
         Line::from("  o                 настройки (выбор ЦАП / ALSA & PipeWire)"),
+        Line::from("  F12               логи: паники и ошибки (почему приложение закрылось)"),
         Line::from("  ? / , / esc       закрыть справку"),
         Line::from("  q                 выход"),
         Line::from(""),
@@ -320,6 +382,152 @@ fn draw_proxy_picker(frame: &mut Frame, app: &App, area: Rect) {
         ]),
         Line::from(""),
         Line::from(Span::styled("  enter — сохранить · esc — отмена", dim)),
+    ];
+    frame.render_widget(Paragraph::new(lines), popup);
+}
+
+fn draw_sc_login_picker(frame: &mut Frame, app: &App, area: Rect) {
+    let popup = centered_rect(76, 54, area);
+    frame.render_widget(Clear, popup);
+    let rule = "─".repeat(popup.width as usize);
+    let dim = Style::default().fg(Color::Rgb(110, 118, 132));
+    let key = Style::default()
+        .fg(Color::White)
+        .add_modifier(Modifier::BOLD);
+    let choice_style = |index: usize| {
+        if app.sc.login_choice == index {
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Gray)
+        }
+    };
+    let marker = |index: usize| {
+        if app.sc.login_choice == index {
+            "  > "
+        } else {
+            "    "
+        }
+    };
+
+    let mut lines = vec![
+        Line::from(Span::styled(&rule, dim)),
+        Line::from(Span::styled("  SoundCloud — вход", key)),
+        Line::from(Span::styled(&rule, dim)),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("  Браузер: ", dim),
+            Span::styled(
+                format!("‹ {} ›", app.sc_browser_label()),
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("   ←/→ сменить", dim),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(
+            format!("{}Импорт cookies из браузера (не закрывая его)", marker(0)),
+            choice_style(0),
+        )),
+        Line::from(Span::styled(
+            format!("{}Войти через браузер (закрыть после входа)", marker(1)),
+            choice_style(1),
+        )),
+        Line::from(Span::styled(
+            format!("{}Вставить oauth_token вручную", marker(2)),
+            choice_style(2),
+        )),
+        Line::from(""),
+    ];
+    if app.sc.login_pending {
+        lines.push(Line::from(Span::styled(
+            format!(
+                "  {}",
+                app.sc
+                    .login_status
+                    .clone()
+                    .unwrap_or_else(|| "Вход уже идёт…".to_string())
+            ),
+            Style::default().fg(Color::Yellow),
+        )));
+        lines.push(Line::from(""));
+    }
+    lines.push(Line::from(Span::styled(
+        "  Импорт берёт cookies через yt-dlp — как в YouTube Music.",
+        dim,
+    )));
+    lines.push(Line::from(Span::styled(
+        "  Если браузер блокирует базу, закрой его или вставь токен.",
+        dim,
+    )));
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "  ↑/↓ — выбор · ←/→ — браузер · enter — продолжить · esc — отмена",
+        dim,
+    )));
+    frame.render_widget(Paragraph::new(lines), popup);
+}
+
+fn draw_sc_token_picker(frame: &mut Frame, app: &App, area: Rect) {
+    let popup = centered_rect(78, 52, area);
+    frame.render_widget(Clear, popup);
+    let rule = "─".repeat(popup.width as usize);
+    let dim = Style::default().fg(Color::Rgb(110, 118, 132));
+    let key = Style::default()
+        .fg(Color::White)
+        .add_modifier(Modifier::BOLD);
+    let (before, after) = app
+        .sc_token_input
+        .visible_parts(popup.width.saturating_sub(4));
+    let masked = |value: &str| "•".repeat(value.chars().count());
+
+    let lines = vec![
+        Line::from(Span::styled(&rule, dim)),
+        Line::from(Span::styled("  SoundCloud — вход по токену", key)),
+        Line::from(Span::styled(&rule, dim)),
+        Line::from(""),
+        Line::from(Span::styled(
+            "  1. Открой soundcloud.com и войди в аккаунт.",
+            dim,
+        )),
+        Line::from(Span::styled(
+            "  2. F12 → Application → Cookies → soundcloud.com → oauth_token.",
+            dim,
+        )),
+        Line::from(Span::styled(
+            "  3. Скопируй значение и вставь сюда (ctrl+v).",
+            dim,
+        )),
+        Line::from(Span::styled(
+            "  Подойдёт и строка oauth_token=… или cookie-файл.",
+            dim,
+        )),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                "  > ",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(masked(before), Style::default().fg(Color::White)),
+            Span::styled("▌", Style::default().fg(Color::Cyan)),
+            Span::styled(masked(after), Style::default().fg(Color::White)),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(
+            "  enter — проверить и войти · esc — отмена",
+            dim,
+        )),
+        Line::from(Span::styled(
+            format!(
+                "  вход через браузер: L или O → SoundCloud → Импорт cookies / Войти через {}",
+                app.sc_browser_label()
+            ),
+            dim,
+        )),
     ];
     frame.render_widget(Paragraph::new(lines), popup);
 }

@@ -65,6 +65,26 @@ fn build_codec_registry() -> CodecRegistry {
     reg
 }
 
+/// Длительность для шкалы плеера. У склеенного HLS fMP4 заголовок контейнера
+/// описывает только первый фрагмент, поэтому для кэша SoundCloud берём
+/// длительность из метаданных, если она больше.
+fn resolve_duration(
+    is_live: bool,
+    source: &TrackSource,
+    meta_ms: Option<u64>,
+    container_ms: Option<u64>,
+) -> Option<u64> {
+    if is_live {
+        return None;
+    }
+    match (source, meta_ms) {
+        (TrackSource::Cached { .. }, Some(meta)) => {
+            Some(container_ms.map_or(meta, |container| container.max(meta)))
+        }
+        _ => container_ms.or(meta_ms),
+    }
+}
+
 impl TrackDecoder {
     pub fn open(
         playable: &Playable,
@@ -181,14 +201,18 @@ impl TrackDecoder {
             .unwrap_or(2);
         let bit_depth = params.bits_per_sample.map(|b| b as u8);
 
-        let duration_ms = if is_live {
-            None
-        } else {
-            track
-                .num_frames
-                .map(|n| (n as u128 * 1000 / src_rate as u128) as u64)
-                .or(playable.duration_ms)
-        };
+        let container_ms = track
+            .num_frames
+            .map(|n| (n as u128 * 1000 / src_rate as u128) as u64);
+        // У склеенного HLS fMP4 (SoundCloud) заголовок контейнера описывает
+        // только первый фрагмент (~10 секунд), хотя файл содержит весь трек.
+        // Для кэшированных треков доверяем длительности из метаданных.
+        let duration_ms = resolve_duration(
+            is_live,
+            &playable.source,
+            playable.duration_ms,
+            container_ms,
+        );
 
         let registry = build_codec_registry();
         let decoder = registry
@@ -558,5 +582,30 @@ mod tests {
             }
         }
         assert!(tested > 0, "No supported tracks in MUSIC_CLI_TEST_LIBRARY");
+    }
+
+    #[test]
+    fn cached_hls_duration_prefers_full_track_metadata() {
+        let cached = TrackSource::Cached {
+            path: "track.m4a".into(),
+            cover_url: None,
+            proxy: None,
+        };
+        // fMP4-заголовок видит только первый фрагмент, метаданные — весь трек.
+        assert_eq!(
+            resolve_duration(false, &cached, Some(96_046), Some(10_008)),
+            Some(96_046)
+        );
+        assert_eq!(
+            resolve_duration(false, &cached, Some(96_046), Some(96_046)),
+            Some(96_046)
+        );
+        // Для локальных файлов точнее контейнер.
+        let local = TrackSource::Local("track.flac".into());
+        assert_eq!(
+            resolve_duration(false, &local, Some(200_000), Some(199_500)),
+            Some(199_500)
+        );
+        assert_eq!(resolve_duration(true, &cached, Some(96_046), None), None);
     }
 }

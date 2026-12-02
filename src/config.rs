@@ -39,6 +39,13 @@ pub struct AppConfig {
     pub ym_token: Option<String>,
     #[serde(default)]
     pub sc_proxy: Option<String>,
+    #[serde(default)]
+    pub sc_token: Option<String>,
+    #[serde(default)]
+    pub sc_username: Option<String>,
+    /// Браузер, из которого SoundCloud забирает cookies (`opera`, `chrome`, …).
+    #[serde(default)]
+    pub sc_browser: Option<String>,
     #[serde(flatten)]
     extra: BTreeMap<String, serde_json::Value>,
 }
@@ -84,6 +91,9 @@ impl Default for AppConfig {
             ytm_save_session: false,
             ym_token: None,
             sc_proxy: None,
+            sc_token: None,
+            sc_username: None,
+            sc_browser: None,
             extra: BTreeMap::new(),
         }
     }
@@ -248,6 +258,10 @@ fn merge_config_changes(saved: &mut AppConfig, previous: &AppConfig, current: &A
         transition_particles,
         favorite_stations,
         ym_token,
+        sc_proxy,
+        sc_token,
+        sc_username,
+        sc_browser,
     );
     let current_output = (&current.audio_device, current.output_mode);
     let previous_output = (&previous.audio_device, previous.output_mode);

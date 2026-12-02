@@ -26,12 +26,31 @@ pub enum GraphicsProtocol {
 }
 
 impl GraphicsProtocol {
-    fn cycle_frames(self) -> u8 {
-        if self == Self::Kitty { 96 } else { 72 }
+    /// Rotation phases cached per cover. A revolution takes ~6.6 s, so the
+    /// old 48–96 phases stepped only 11–15 times a second and read as jitter.
+    /// Small covers encode in well under a millisecond and get many more
+    /// phases; multi-megapixel animated Sixel frames stay coarser so the
+    /// worker can keep up with the ~30 fps UI.
+    fn animation_frames(self, width: u32, height: u32) -> u8 {
+        let base = match self {
+            Self::Kitty | Self::ITerm2 => 144,
+            Self::Sixel => 120,
+            Self::None => 72,
+        };
+        let pixels = width.saturating_mul(height);
+        if pixels <= 200_000 {
+            base
+        } else if pixels <= 500_000 {
+            base.min(120)
+        } else if pixels <= 1_200_000 {
+            base.min(96)
+        } else {
+            base.min(60)
+        }
     }
 
-    fn phase(self, angle: f32) -> u8 {
-        let frames = self.cycle_frames();
+    fn phase_for(self, width: u32, height: u32, angle: f32) -> u8 {
+        let frames = self.animation_frames(width, height);
         (angle.rem_euclid(TAU) * f32::from(frames) / TAU).round() as u8 % frames
     }
 }
@@ -170,12 +189,30 @@ impl Job {
     fn encode(self) -> Encoded {
         let (width, height) = self.key.size;
         let image = match self.source {
-            RasterSource::Cover(texture) => texture.raster(
-                width,
-                height,
-                self.key.mode,
-                f32::from(self.key.phase) * TAU / f32::from(self.protocol.cycle_frames()),
-            ),
+            RasterSource::Cover(texture) => {
+                let animated = self.key.mode != CoverMode::StaticGlow;
+                // Ray tracing dominates cover frames. For large animated
+                // covers, trace at a lower resolution and scale up: at
+                // terminal viewing distance the difference is invisible,
+                // while the CPU cost drops several times.
+                let (trace_w, trace_h) = if animated {
+                    fit_side(width, height, ANIMATED_TRACE_SIDE)
+                } else {
+                    (width, height)
+                };
+                let frames = u32::from(self.protocol.animation_frames(width, height));
+                let traced = texture.raster(
+                    trace_w,
+                    trace_h,
+                    self.key.mode,
+                    f32::from(self.key.phase) * TAU / frames as f32,
+                );
+                if (trace_w, trace_h) == (width, height) {
+                    traced
+                } else {
+                    resize_bilinear(&traced, width, height)
+                }
+            }
             RasterSource::Thumbnail(image) if self.protocol == GraphicsProtocol::Sixel => {
                 image::imageops::resize(
                     &*image,
@@ -228,6 +265,85 @@ impl SurfaceState {
 }
 
 const CACHE_BYTES: usize = 24 * 1024 * 1024;
+
+/// Longest side used while ray tracing an animated cover. The result is
+/// scaled to the real placement afterwards.
+const ANIMATED_TRACE_SIDE: u32 = 512;
+
+/// Shrink `(width, height)` so the longer side is at most `side`.
+fn fit_side(width: u32, height: u32, side: u32) -> (u32, u32) {
+    let longest = width.max(height);
+    if longest <= side {
+        return (width, height);
+    }
+    let scale = side as f32 / longest as f32;
+    (
+        ((width as f32 * scale).round() as u32).max(1),
+        ((height as f32 * scale).round() as u32).max(1),
+    )
+}
+
+/// Bilinear upscale tuned for cover frames. The generic `image` resize is
+/// surprisingly slow for multi-megapixel terminals (≈95 ms for 1080p), while
+/// this fixed-point version takes a small fraction of that.
+fn resize_bilinear(src: &RgbaImage, width: u32, height: u32) -> RgbaImage {
+    let (src_w, src_h) = src.dimensions();
+    if (src_w, src_h) == (width, height) || src_w == 0 || src_h == 0 {
+        return src.clone();
+    }
+    let src_w_usize = src_w as usize;
+    let src_h_usize = src_h as usize;
+    let src_stride = src_w_usize * 4;
+    let out_stride = width as usize * 4;
+    let x_ratio = src_w as f32 / width as f32;
+    let y_ratio = src_h as f32 / height as f32;
+
+    let columns: Vec<(usize, usize, u32)> = (0..width as usize)
+        .map(|x| {
+            let fx = ((x as f32 + 0.5) * x_ratio - 0.5).clamp(0.0, (src_w - 1) as f32);
+            let x0 = fx as usize;
+            let x1 = (x0 + 1).min(src_w_usize - 1);
+            (x0, x1, ((fx - x0 as f32) * 256.0).round() as u32)
+        })
+        .collect();
+
+    let source = src.as_raw();
+    let mut out = RgbaImage::new(width, height);
+    let dest = &mut *out;
+    for y in 0..height as usize {
+        let fy = ((y as f32 + 0.5) * y_ratio - 0.5).clamp(0.0, (src_h - 1) as f32);
+        let y0 = fy as usize;
+        let y1 = (y0 + 1).min(src_h_usize - 1);
+        let wy = ((fy - y0 as f32) * 256.0).round() as u32;
+        let row0 = y0 * src_stride;
+        let row1 = y1 * src_stride;
+        let out_row = y * out_stride;
+        for (x, &(x0, x1, wx)) in columns.iter().enumerate() {
+            let i00 = row0 + x0 * 4;
+            let i10 = row0 + x1 * 4;
+            let i01 = row1 + x0 * 4;
+            let i11 = row1 + x1 * 4;
+            let o = out_row + x * 4;
+            for channel in 0..4 {
+                let top = (u32::from(source[i00 + channel]) * (256 - wx)
+                    + u32::from(source[i10 + channel]) * wx
+                    + 128)
+                    >> 8;
+                let bottom = (u32::from(source[i01 + channel]) * (256 - wx)
+                    + u32::from(source[i11 + channel]) * wx
+                    + 128)
+                    >> 8;
+                dest[o + channel] = ((top * (256 - wy) + bottom * wy + 128) >> 8) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// Animated Sixel is the one path that can still paint a multi-megapixel
+/// cover every frame. Above this budget we let the cheap ASCII fallback take
+/// over instead of saturating a core.
+const MAX_ANIMATED_PIXELS: u32 = 2_200_000;
 
 struct Encoder {
     covers: Sender<Job>,
@@ -303,6 +419,13 @@ impl GraphicsManager {
 
     pub fn enabled(&self) -> bool {
         self.enabled
+    }
+
+    /// True while a raster worker still owes us a frame.
+    pub fn is_busy(&self) -> bool {
+        self.surfaces
+            .values()
+            .any(|surface| surface.pending.is_some())
     }
 
     pub fn invalidate(&mut self) {
@@ -407,11 +530,9 @@ impl GraphicsManager {
     }
 
     fn interval(&self) -> Duration {
-        Duration::from_millis(if self.caps.protocol == GraphicsProtocol::Kitty {
-            42
-        } else {
-            58
-        })
+        // ~33 fps for every protocol. At 42–58 ms the rotation visibly
+        // stuttered even when the raster worker was idle.
+        Duration::from_millis(30)
     }
 
     /// Returns true only when the caller can leave the rectangle blank.
@@ -440,9 +561,12 @@ impl GraphicsManager {
             (width, height)
         };
         let animated = request.mode != CoverMode::StaticGlow;
-        if size.0.saturating_mul(size.1) > 1_500_000
-            && !(animated && protocol == GraphicsProtocol::Sixel)
-        {
+        let pixel_limit = if animated {
+            MAX_ANIMATED_PIXELS
+        } else {
+            1_500_000
+        };
+        if size.0.saturating_mul(size.1) > pixel_limit {
             return false;
         }
         let key = RasterKey {
@@ -450,7 +574,7 @@ impl GraphicsManager {
             size,
             mode: request.mode,
             phase: if animated {
-                protocol.phase(request.angle)
+                protocol.phase_for(size.0, size.1, request.angle)
             } else {
                 0
             },
@@ -689,7 +813,7 @@ fn encode(
             max_colors: if mode == CoverMode::StaticGlow {
                 64
             } else {
-                32
+                16
             },
             diffusion: 0.0,
             ..Default::default()
@@ -789,12 +913,18 @@ mod tests {
                     mode,
                     ..request(rect)
                 };
-                let step = TAU / f32::from(protocol.cycle_frames());
+                let (width, height) = if protocol == GraphicsProtocol::Sixel {
+                    (18 * 8, (8 * 16 / 6) * 6)
+                } else {
+                    (18 * 8, 8 * 16)
+                };
+                let frames = protocol.animation_frames(width, height);
+                let step = TAU / f32::from(frames);
                 assert_eq!(
-                    (0..protocol.cycle_frames())
-                        .map(|index| protocol.phase(f32::from(index) * step))
+                    (0..frames)
+                        .map(|index| protocol.phase_for(width, height, f32::from(index) * step))
                         .collect::<Vec<_>>(),
-                    (0..protocol.cycle_frames()).collect::<Vec<_>>()
+                    (0..frames).collect::<Vec<_>>()
                 );
                 assert!(!manager.request(frame(0.0)));
                 let first = jobs.try_recv().unwrap();
@@ -1244,5 +1374,84 @@ mod tests {
                 "{protocol:?}: {elapsed:?}"
             );
         }
+    }
+
+    #[test]
+    fn bilinear_resize_preserves_size_and_corner_colors() {
+        let mut source = RgbaImage::new(2, 2);
+        source.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+        source.put_pixel(1, 0, image::Rgba([0, 255, 0, 255]));
+        source.put_pixel(0, 1, image::Rgba([0, 0, 255, 255]));
+        source.put_pixel(1, 1, image::Rgba([255, 255, 255, 255]));
+        let scaled = resize_bilinear(&source, 640, 360);
+        assert_eq!(scaled.dimensions(), (640, 360));
+        assert_eq!(scaled.get_pixel(0, 0)[0], 255);
+        assert_eq!(scaled.get_pixel(639, 359)[0], 255);
+        assert_eq!(scaled.get_pixel(639, 359)[3], 255);
+    }
+
+    #[test]
+    #[ignore = "diagnostic: prints the cost of a full cover animation cycle"]
+    fn bench_animation_cycle_cost() {
+        let texture = CoverTexture::procedural(7);
+        for (width, height) in [(320, 320), (400, 400), (640, 480), (960, 720)] {
+            for protocol in [GraphicsProtocol::Kitty, GraphicsProtocol::Sixel] {
+                let frames = u32::from(protocol.animation_frames(width, height));
+                let mut raster_time = Duration::ZERO;
+                let mut encode_time = Duration::ZERO;
+                let mut bytes = 0usize;
+                let start = Instant::now();
+                for index in 0..frames {
+                    let angle = index as f32 * TAU / frames as f32;
+                    let raster_start = Instant::now();
+                    let image = texture.raster(width, height, CoverMode::Spin3D, angle);
+                    raster_time += raster_start.elapsed();
+                    let encode_start = Instant::now();
+                    bytes += encode(protocol, image, CoverMode::Spin3D, [12; 3])
+                        .unwrap()
+                        .len();
+                    encode_time += encode_start.elapsed();
+                }
+                let total = start.elapsed();
+                eprintln!(
+                    "{protocol:?} {width}x{height}: {frames} frames in {total:?} \
+                     (raster {raster_time:?}, encode {encode_time:?}), {bytes} bytes"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "diagnostic: cost of one large animated Sixel frame with the trace cap"]
+    fn bench_capped_sixel_frame() {
+        let texture = CoverTexture::procedural(7);
+        let (width, height) = (1920, 1080);
+        let (trace_w, trace_h) = fit_side(width, height, ANIMATED_TRACE_SIDE);
+        let frames = 8u32;
+        let mut raster_time = Duration::ZERO;
+        let mut resize_time = Duration::ZERO;
+        let mut encode_time = Duration::ZERO;
+        let mut bytes = 0usize;
+        for index in 0..frames {
+            let angle = index as f32 * TAU / 72.0;
+            let raster_start = Instant::now();
+            let image = texture.raster(trace_w, trace_h, CoverMode::Spin3D, angle);
+            raster_time += raster_start.elapsed();
+            let resize_start = Instant::now();
+            let image = resize_bilinear(&image, width, height);
+            resize_time += resize_start.elapsed();
+            let encode_start = Instant::now();
+            bytes += encode(GraphicsProtocol::Sixel, image, CoverMode::Spin3D, [12; 3])
+                .unwrap()
+                .len();
+            encode_time += encode_start.elapsed();
+        }
+        eprintln!(
+            "Sixel {width}x{height} (trace {trace_w}x{trace_h}): \
+             raster {:?}, resize {:?}, encode {:?} per frame, {bytes} bytes",
+            raster_time / frames,
+            resize_time / frames,
+            encode_time / frames
+        );
     }
 }

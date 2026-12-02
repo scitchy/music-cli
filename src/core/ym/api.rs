@@ -1,4 +1,4 @@
-use super::model::{SearchResponse, RawTrack, YmTrackItem};
+use super::model::{RawTrack, SearchResponse, YmTrackItem};
 use md5::{Digest, Md5};
 use serde::Deserialize;
 use std::io::Read;
@@ -229,10 +229,7 @@ pub fn request_device_code(agent: &ureq::Agent) -> Result<DeviceCode, String> {
         ])
         .map_err(|_| "Сервис входа Яндекса недоступен")?;
     if !response.status().is_success() {
-        return Err(format!(
-            "Яндекс OAuth: HTTP {}",
-            response.status().as_u16()
-        ));
+        return Err(format!("Яндекс OAuth: HTTP {}", response.status().as_u16()));
     }
     response
         .body_mut()
@@ -563,7 +560,11 @@ pub fn fetch_wave_tracks(
             .map(|s| s.track.unwrap())
             .map(YmTrackItem::from)
             .collect::<Vec<_>>();
-        let next = if res.batch_id.is_empty() { None } else { Some(res.batch_id) };
+        let next = if res.batch_id.is_empty() {
+            None
+        } else {
+            Some(res.batch_id)
+        };
         Ok((tracks, next))
     } else {
         Ok((Vec::new(), None))
@@ -584,7 +585,10 @@ mod tests {
         );
         assert_eq!(
             sign,
-            format!("{:x}", Md5::digest(b"XGRlBW9FXlekgbPrRHuSiAget-mp3/abc/123secret"))
+            format!(
+                "{:x}",
+                Md5::digest(b"XGRlBW9FXlekgbPrRHuSiAget-mp3/abc/123secret")
+            )
         );
     }
 

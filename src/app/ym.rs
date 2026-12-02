@@ -50,7 +50,7 @@ pub struct YmState {
     pub wave_tracks: Vec<YmTrackItem>,
     pub wave_selected: usize,
     pub wave_scroll: usize,
-    pub wave_loaded: bool, // первый раз загружено
+    pub wave_loaded: bool,         // первый раз загружено
     pub wave_waiting_at_eof: bool, // трек кончился, ждём следующую партию
 
     // ---- флаги ожидания бэкенда ----
@@ -130,7 +130,8 @@ impl App {
         let max = count - 1;
         match self.ym.view {
             Search => {
-                self.ym.selected = (self.ym.selected as isize + delta).clamp(0, max as isize) as usize;
+                self.ym.selected =
+                    (self.ym.selected as isize + delta).clamp(0, max as isize) as usize;
             }
             Playlists => {
                 self.ym.playlist_selected =
@@ -138,7 +139,8 @@ impl App {
             }
             PlaylistTracks => {
                 self.ym.playlist_tracks_selected =
-                    (self.ym.playlist_tracks_selected as isize + delta).clamp(0, max as isize) as usize;
+                    (self.ym.playlist_tracks_selected as isize + delta).clamp(0, max as isize)
+                        as usize;
             }
             Likes => {
                 self.ym.likes_selected =
@@ -170,7 +172,9 @@ impl App {
             .map(|item| (ym_track_id(item.id), QueueSource::Ym(item)))
             .collect();
         let is_wave = self.ym.view == YmView::Wave;
-        let continuation = is_wave.then(|| self.queue.ym_continuation.clone()).flatten();
+        let continuation = is_wave
+            .then(|| self.queue.ym_continuation.clone())
+            .flatten();
         self.start_queue(entries, start, false, None, false);
         if is_wave {
             // start_queue заменяет очередь и обнуляет продолжение — возвращаем
@@ -181,9 +185,7 @@ impl App {
             self.set_status("Моя волна");
         }
         if self.config.ym_token.is_none() {
-            self.set_status(
-                "Без входа Яндекс играет 30-секундный фрагмент · L — войти в аккаунт",
-            );
+            self.set_status("Без входа Яндекс играет 30-секундный фрагмент · L — войти в аккаунт");
         }
     }
 
@@ -208,9 +210,7 @@ impl App {
                 user_code,
                 verification_url,
             } => {
-                self.set_status(format!(
-                    "Открой {verification_url} и введи код {user_code}"
-                ));
+                self.set_status(format!("Открой {verification_url} и введи код {user_code}"));
                 self.ym.login = Some(LoginPrompt {
                     user_code,
                     verification_url,
@@ -269,14 +269,19 @@ impl App {
                 self.ym.pending_backend = true;
                 let _ = self
                     .ym_backend_tx
-                    .try_send(YmBackendRequest::FetchLikesTracks(token.unwrap_or_default()));
+                    .try_send(YmBackendRequest::FetchLikesTracks(
+                        token.unwrap_or_default(),
+                    ));
                 self.set_status("Загружаю лайки…");
             }
             Wave if !self.ym.wave_loaded && !self.ym.pending_backend => {
                 self.ym.pending_backend = true;
                 let _ = self
                     .ym_backend_tx
-                    .try_send(YmBackendRequest::FetchWaveTracks(None, token.unwrap_or_default()));
+                    .try_send(YmBackendRequest::FetchWaveTracks(
+                        None,
+                        token.unwrap_or_default(),
+                    ));
                 self.set_status("Загружаю Мою волну…");
             }
             _ => {}
@@ -346,10 +351,7 @@ impl App {
                 Ok(list) => {
                     self.ym.playlists = list;
                     self.ym.error = None;
-                    self.set_status(format!(
-                        "Плейлисты: {} шт.",
-                        self.ym.playlists.len()
-                    ));
+                    self.set_status(format!("Плейлисты: {} шт.", self.ym.playlists.len()));
                 }
                 Err(e) => {
                     self.ym.error = Some(e.clone());
@@ -374,10 +376,7 @@ impl App {
                 Ok(tracks) => {
                     self.ym.likes_tracks = tracks;
                     self.ym.error = None;
-                    self.set_status(format!(
-                        "Лайки: {} треков",
-                        self.ym.likes_tracks.len()
-                    ));
+                    self.set_status(format!("Лайки: {} треков", self.ym.likes_tracks.len()));
                 }
                 Err(e) => {
                     self.ym.error = Some(e.clone());
@@ -455,9 +454,7 @@ impl App {
         }
         // Если трек кончился, а догрузку волны заблокировал другой запрос
         // (общий флаг pending_backend) — пробуем ещё раз теперь, когда он свободен.
-        if self.ym.wave_waiting_at_eof
-            && self.queue.is_mix
-            && self.queue.ym_continuation.is_some()
+        if self.ym.wave_waiting_at_eof && self.queue.is_mix && self.queue.ym_continuation.is_some()
         {
             self.prefetch_ym_wave();
         }

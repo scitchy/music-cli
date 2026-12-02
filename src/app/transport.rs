@@ -11,6 +11,8 @@ use crate::core::ym::worker::{YmResolveRequest, YmResolveResponse};
 use std::time::{Duration, Instant};
 
 const PREFETCH_TTL: Duration = Duration::from_secs(120);
+/// Сколько треков после текущего готовим заранее.
+const PREFETCH_AHEAD: usize = 2;
 
 #[derive(Clone, Copy)]
 struct OpenIntent {
@@ -22,8 +24,8 @@ struct OpenIntent {
 pub(super) struct Transport {
     active_open: Option<(RequestId, QueueEntryId)>,
     resolving: Option<(ResolveKey, OpenIntent)>,
-    prefetch: Option<ResolveKey>,
-    prefetched: Option<(ResolveKey, ResolvedSource, Instant)>,
+    prefetch: Vec<ResolveKey>,
+    prefetched: Vec<(ResolveKey, ResolvedSource, Instant)>,
     primed: Option<QueueTransition>,
     retried: bool,
     pending_seek: Option<RequestId>,
@@ -72,6 +74,8 @@ impl App {
             return;
         }
         self.revoke_prime();
+        self.transport.prefetch.clear();
+        self.transport.prefetched.clear();
         self.queue
             .replace(entries, start, self.config.shuffle && !ordered);
         self.queue.continuation = continuation;
@@ -106,7 +110,12 @@ impl App {
     }
 
     fn open_current(&mut self, prepared: Option<ResolvedSource>) {
-        self.transport = Transport::default();
+        // Предзагрузка следующих треков переживает переключение, а состояние
+        // текущего открытия — нет.
+        self.transport.resolving = None;
+        self.transport.primed = None;
+        self.transport.retried = false;
+        self.transport.pending_seek = None;
         let Some(entry) = self.queue.current().cloned() else {
             return;
         };
@@ -272,16 +281,18 @@ impl App {
         key: ResolveKey,
         result: Result<ResolvedSource, String>,
     ) {
-        if key.queue_revision != self.queue.revision
-            || key.session_generation != self.ytm.session_generation
-        {
+        if key.session_generation != self.ytm.session_generation {
             return;
         }
-        if let Some((_, intent)) = self
+        if self
             .transport
             .resolving
-            .filter(|(pending, _)| *pending == key)
+            .is_some_and(|(pending, _)| pending == key)
         {
+            // Ответ на текущий трек действителен только в той же ревизии.
+            if key.queue_revision != self.queue.revision {
+                return;
+            }
             let Some(entry) = self
                 .queue
                 .current()
@@ -290,27 +301,45 @@ impl App {
             else {
                 return;
             };
-            self.transport.resolving = None;
+            let Some((_, intent)) = self.transport.resolving.take() else {
+                return;
+            };
             match result {
                 Ok(resolved) => self.open_resolved(&entry, resolved, intent),
                 Err(message) => self.playback_error(&message),
             }
-        } else if self.transport.prefetch == Some(key) {
-            self.transport.prefetch = None;
-            if self
-                .queue
-                .next(self.config.repeat, true)
-                .and_then(|pos| self.queue.entry(pos))
-                .map(|entry| entry.id)
-                == Some(key.entry_id)
-                && let Ok(resolved) = result
-            {
-                self.transport.prefetched = Some((key, resolved, Instant::now()));
-            }
+            return;
+        }
+        // Предзагрузка привязана к записи очереди, а не к ревизии: записи
+        // стабильны, поэтому ответ пригоден и после переключения трека.
+        let Some(index) = self
+            .transport
+            .prefetch
+            .iter()
+            .position(|pending| *pending == key)
+        else {
+            return;
+        };
+        self.transport.prefetch.remove(index);
+        let Ok(resolved) = result else {
+            return;
+        };
+        if self
+            .upcoming_entries()
+            .iter()
+            .any(|entry| entry.id == key.entry_id)
+        {
+            self.transport
+                .prefetched
+                .retain(|(known, _, _)| known.entry_id != key.entry_id);
+            self.transport
+                .prefetched
+                .push((key, resolved, Instant::now()));
         }
     }
 
     fn playback_error(&mut self, message: &str) {
+        crate::logging::error("playback", message);
         self.ytm.playback_error = Some(message.into());
         if self.active_tab == SourceTab::Yandex {
             self.ym.error = Some(message.into());
@@ -325,19 +354,18 @@ impl App {
     }
 
     pub(super) fn refresh_prefetch_near_eof(&mut self) {
-        if self
-            .transport
-            .prefetched
-            .as_ref()
-            .is_some_and(|(_, resolved, time)| {
-                time.elapsed() >= PREFETCH_TTL || !resolved.url_is_fresh()
-            })
-            && self.snapshot.state == TransportState::Playing
-            && self.snapshot.duration_ms.is_some_and(|duration| {
+        if self.snapshot.state != TransportState::Playing
+            || !self.snapshot.duration_ms.is_some_and(|duration| {
                 duration.saturating_sub(self.snapshot.position_ms) <= 20_000
             })
         {
-            self.transport.prefetched = None;
+            return;
+        }
+        let before = self.transport.prefetched.len();
+        self.transport
+            .prefetched
+            .retain(|(_, resolved, time)| time.elapsed() < PREFETCH_TTL && resolved.url_is_fresh());
+        if self.transport.prefetched.len() != before {
             self.prime_next_track();
         }
     }
@@ -358,6 +386,10 @@ impl App {
     pub(super) fn handle_opened(&mut self, request_id: RequestId) {
         if self.current_audio_request(request_id) {
             if let Some(meta) = self.pending_stream_meta.take() {
+                crate::logging::info(format!(
+                    "трек: {} — {} [{}]",
+                    meta.artist, meta.title, meta.container
+                ));
                 self.stream_now_playing = Some(meta);
             }
             self.prime_next_track();
@@ -388,8 +420,8 @@ impl App {
         else {
             return;
         };
-        self.transport.prefetch = None;
-        self.transport.prefetched = None;
+        self.transport.prefetch.clear();
+        self.transport.prefetched.clear();
         if let QueueSource::Ytm(item) = &entry.source {
             invalidate_resolved(&item.id);
         }
@@ -411,6 +443,12 @@ impl App {
 
     pub(super) fn prime_next_track(&mut self) {
         let next = self.queue.next(self.config.repeat, true);
+        self.prime_local_next(next);
+        self.prefetch_upcoming();
+    }
+
+    /// Готовит gapless-переход только для локального следующего трека.
+    fn prime_local_next(&mut self, next: Option<usize>) {
         let entry = next.and_then(|pos| self.queue.entry(pos)).cloned();
         match entry {
             Some(QueueEntry {
@@ -430,104 +468,95 @@ impl App {
                 self.send_prime(playable, transition);
             }
             Some(QueueEntry {
-                id,
-                source: QueueSource::Ytm(item),
+                source: QueueSource::Radio(_),
                 ..
-            }) => {
-                if self
-                    .transport
-                    .prefetch
-                    .is_some_and(|key| key.entry_id == id)
-                    || self
-                        .transport
-                        .prefetched
-                        .as_ref()
-                        .is_some_and(|(key, resolved, time)| {
-                            key.entry_id == id
-                                && time.elapsed() < PREFETCH_TTL
-                                && resolved.url_is_fresh()
-                        })
-                {
-                    return;
-                }
-                let key = self.resolve_key(id);
-                if self
-                    .prefetch_tx
-                    .try_send(ResolveRequest {
-                        session: self.ytm.account.session.clone(),
-                        key,
-                        item,
-                        force_refresh: false,
-                    })
-                    .is_ok()
-                {
-                    self.transport.prefetch = Some(key);
-                }
-            }
-            Some(QueueEntry {
-                id,
-                source: QueueSource::Ym(item),
-                ..
-            }) => {
-                if self
-                    .transport
-                    .prefetch
-                    .is_some_and(|key| key.entry_id == id)
-                    || self
-                        .transport
-                        .prefetched
-                        .as_ref()
-                        .is_some_and(|(key, resolved, time)| {
-                            key.entry_id == id
-                                && time.elapsed() < PREFETCH_TTL
-                                && resolved.url_is_fresh()
-                        })
-                {
-                    return;
-                }
-                let key = self.resolve_key(id);
-                if self
-                    .ym_prefetch_tx
-                    .try_send(YmResolveRequest {
-                        key,
-                        item,
-                        token: self.config.ym_token.clone(),
-                    })
-                    .is_ok()
-                {
-                    self.transport.prefetch = Some(key);
-                }
-            }
-            Some(QueueEntry {
-                id,
-                source: QueueSource::Sc(item),
-                ..
-            }) => {
-                if self
-                    .transport
-                    .prefetch
-                    .is_some_and(|key| key.entry_id == id)
-                    || self
-                        .transport
-                        .prefetched
-                        .as_ref()
-                        .is_some_and(|(key, resolved, time)| {
-                            key.entry_id == id
-                                && time.elapsed() < PREFETCH_TTL
-                                && resolved.url_is_fresh()
-                        })
-                {
-                    return;
-                }
-                let key = self.resolve_key(id);
-                let request = crate::app::sc::resolve_request(self, key, item);
-                if self.sc_prefetch_tx.try_send(request).is_ok() {
-                    self.transport.prefetch = Some(key);
-                }
-            }
-            _ => {
+            })
+            | None => {
                 self.transport.primed = None;
                 self.send_prime(None, None);
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// Треки, которые сыграют сразу после текущего (для предзагрузки).
+    fn upcoming_entries(&self) -> Vec<QueueEntry> {
+        self.queue
+            .upcoming(self.config.repeat, true, PREFETCH_AHEAD)
+            .into_iter()
+            .filter_map(|pos| self.queue.entry(pos).cloned())
+            .collect()
+    }
+
+    fn prefetch_pending(&self, id: QueueEntryId) -> bool {
+        self.transport.prefetch.iter().any(|key| key.entry_id == id)
+    }
+
+    fn prefetched_fresh(&self, id: QueueEntryId) -> bool {
+        self.transport
+            .prefetched
+            .iter()
+            .any(|(key, resolved, time)| {
+                key.entry_id == id && time.elapsed() < PREFETCH_TTL && resolved.url_is_fresh()
+            })
+    }
+
+    /// Держит готовыми следующий трек и трек после него.
+    fn prefetch_upcoming(&mut self) {
+        let upcoming = self.upcoming_entries();
+        let ids: Vec<QueueEntryId> = upcoming.iter().map(|entry| entry.id).collect();
+        // Запросы и готовые ссылки на треки, которые больше не следующие,
+        // только занимают память и каналы воркеров.
+        self.transport
+            .prefetch
+            .retain(|key| ids.contains(&key.entry_id));
+        self.transport.prefetched.retain(|(key, resolved, time)| {
+            ids.contains(&key.entry_id)
+                && key.session_generation == self.ytm.session_generation
+                && time.elapsed() < PREFETCH_TTL
+                && resolved.url_is_fresh()
+        });
+
+        for entry in upcoming {
+            if self.prefetch_pending(entry.id) || self.prefetched_fresh(entry.id) {
+                continue;
+            }
+            let key = self.resolve_key(entry.id);
+            match entry.source {
+                QueueSource::Ytm(item) => {
+                    if self
+                        .prefetch_tx
+                        .try_send(ResolveRequest {
+                            session: self.ytm.account.session.clone(),
+                            key,
+                            item,
+                            force_refresh: false,
+                        })
+                        .is_ok()
+                    {
+                        self.transport.prefetch.push(key);
+                    }
+                }
+                QueueSource::Ym(item) => {
+                    if self
+                        .ym_prefetch_tx
+                        .try_send(YmResolveRequest {
+                            key,
+                            item,
+                            token: self.config.ym_token.clone(),
+                        })
+                        .is_ok()
+                    {
+                        self.transport.prefetch.push(key);
+                    }
+                }
+                QueueSource::Sc(item) => {
+                    let request = crate::app::sc::resolve_request(self, key, item);
+                    if self.sc_prefetch_tx.try_send(request).is_ok() {
+                        self.transport.prefetch.push(key);
+                    }
+                }
+                QueueSource::Local | QueueSource::Radio(_) => {}
             }
         }
     }
@@ -584,14 +613,14 @@ impl App {
         let prepared = self
             .transport
             .prefetched
-            .take()
-            .filter(|(key, resolved, time)| {
+            .iter()
+            .position(|(key, resolved, time)| {
                 key.entry_id == entry.id
-                    && key.queue_revision == self.queue.revision
                     && key.session_generation == self.ytm.session_generation
                     && time.elapsed() < PREFETCH_TTL
                     && resolved.url_is_fresh()
             })
+            .map(|index| self.transport.prefetched.remove(index))
             .map(|(_, resolved, _)| resolved);
         self.queue.revision += 1;
         self.audio.set_queue_revision(self.queue.revision);
@@ -652,6 +681,16 @@ impl App {
             self.seek_to_ms(0);
             return;
         }
+        self.rewind_to_previous_track();
+    }
+
+    /// Кнопка «предыдущий» в интерфейсе всегда переключает трек, а не
+    /// перематывает текущий в начало.
+    pub fn previous_track_button(&mut self) {
+        self.rewind_to_previous_track();
+    }
+
+    fn rewind_to_previous_track(&mut self) {
         self.revoke_prime();
         if let Some(pos) = self.queue.previous() {
             self.advance_to(pos);
@@ -662,8 +701,8 @@ impl App {
     }
 
     pub(super) fn reset_queue_requests(&mut self) {
-        self.transport.prefetch = None;
-        self.transport.prefetched = None;
+        self.transport.prefetch.clear();
+        self.transport.prefetched.clear();
         if let Some((_, intent)) = self.transport.resolving.take()
             && let Some(entry) = self.queue.current().cloned()
         {
@@ -679,8 +718,8 @@ impl App {
         }
         self.revoke_prime();
         self.queue.revision += 1;
-        self.transport.prefetch = None;
-        self.transport.prefetched = None;
+        self.transport.prefetch.clear();
+        self.transport.prefetched.clear();
         let request_id = self.alloc_req();
         self.transport.pending_seek = Some(request_id);
         let _ = self.audio.cmd_tx.send(AudioCommand::Seek {
@@ -702,8 +741,8 @@ impl App {
         if self.transport.resolving.is_some() {
             self.reset_queue_requests();
         } else {
-            self.transport.prefetch = None;
-            self.transport.prefetched = None;
+            self.transport.prefetch.clear();
+            self.transport.prefetched.clear();
             self.prime_next_track();
         }
     }
@@ -816,7 +855,7 @@ mod tests {
         app.toggle_shuffle();
         let next = prefetched.try_recv().unwrap();
         app.handle_resolve(resolved(stale_prefetch, "http://stale-prefetch.invalid"));
-        assert!(app.transport.prefetched.is_none());
+        assert!(app.transport.prefetched.is_empty());
         assert_eq!(app.stream_now_playing.as_ref().unwrap().id, playing);
 
         app.switch_tab(SourceTab::YouTube);
@@ -844,6 +883,67 @@ mod tests {
             matches!(playable.source, TrackSource::HttpVod { url, .. } if url == "http://prepared.invalid")
         );
         assert!(requested.try_recv().is_err());
+    }
+
+    #[test]
+    fn prefetches_the_next_two_tracks_and_reuses_the_second_after_switching() {
+        let (mut app, audio, _) = App::for_test(AppConfig::default());
+        let (requested, prefetched) = workers(&mut app);
+        let first = "SampleID001";
+        let second = "SampleID002";
+        let third = "SampleID003";
+        app.start_queue(
+            vec![ytm(first), ytm(second), ytm(third)],
+            0,
+            false,
+            None,
+            false,
+        );
+        let current = requested.try_recv().unwrap();
+        app.handle_resolve(resolved(current, "http://first.invalid"));
+        let _ = opened(&mut app, &audio);
+
+        // Сразу после старта готовятся оба следующих трека.
+        let second_request = prefetched.try_recv().unwrap();
+        let third_request = prefetched.try_recv().unwrap();
+        assert_eq!(second_request.item.id, second);
+        assert_eq!(third_request.item.id, third);
+        assert_eq!(app.transport.prefetch.len(), 2);
+
+        // Второй трек уже готов, третий ещё резолвится.
+        app.handle_resolve(resolved(second_request, "http://second.invalid"));
+        assert_eq!(app.transport.prefetched.len(), 1);
+
+        app.next_track();
+        let AudioCommand::Open {
+            request_id: second_open,
+            playable,
+            ..
+        } = audio.try_recv().unwrap()
+        else {
+            panic!("expected prepared Open")
+        };
+        assert!(
+            matches!(playable.source, TrackSource::HttpVod { url, .. } if url == "http://second.invalid")
+        );
+        let second_playing = playable.track_id;
+        app.handle_opened(second_open);
+
+        // Ответ по третьему треку пришёл уже после переключения: он всё ещё
+        // актуален, хотя ревизия очереди изменилась.
+        app.handle_resolve(resolved(third_request, "http://third.invalid"));
+        assert_eq!(app.transport.prefetched.len(), 1);
+        assert!(requested.try_recv().is_err(), "no duplicate resolve");
+
+        app.handle_end_event(second_open, second_playing);
+        let AudioCommand::Open { playable, .. } = audio.try_recv().unwrap() else {
+            panic!("expected prepared Open")
+        };
+        assert!(
+            matches!(playable.source, TrackSource::HttpVod { url, .. } if url == "http://third.invalid")
+        );
+        assert!(requested.try_recv().is_err(), "no re-resolve at the end");
+        assert!(audio.try_recv().is_err(), "no extra audio commands");
     }
 
     #[test]

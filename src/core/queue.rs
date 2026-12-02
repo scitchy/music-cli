@@ -107,14 +107,17 @@ impl QueueState {
     }
 
     pub fn next(&self, repeat: RepeatMode, eof: bool) -> Option<usize> {
-        let current = self.position?;
-        if matches!(self.current()?.source, QueueSource::Radio(_)) {
+        self.next_after(self.position?, repeat, eof)
+    }
+
+    fn next_after(&self, position: usize, repeat: RepeatMode, eof: bool) -> Option<usize> {
+        if matches!(self.entry(position)?.source, QueueSource::Radio(_)) {
             return None;
         }
         if eof && repeat == RepeatMode::One {
-            return Some(current);
+            return Some(position);
         }
-        let next = current + 1;
+        let next = position + 1;
         if next < self.entries.len() {
             Some(next)
         } else if repeat == RepeatMode::All && !self.is_mix {
@@ -122,6 +125,27 @@ impl QueueState {
         } else {
             None
         }
+    }
+
+    /// Позиции ближайших треков после текущего — в том порядке, в котором
+    /// они будут играть. Нужны для предзагрузки нескольких треков вперёд.
+    pub fn upcoming(&self, repeat: RepeatMode, eof: bool, count: usize) -> Vec<usize> {
+        let Some(mut cursor) = self.position else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(count);
+        while out.len() < count {
+            let Some(pos) = self.next_after(cursor, repeat, eof) else {
+                break;
+            };
+            // RepeatOne и петля по кругу не дают новых треков.
+            if Some(pos) == self.position || pos == cursor || out.contains(&pos) {
+                break;
+            }
+            out.push(pos);
+            cursor = pos;
+        }
+        out
     }
 
     pub fn reshuffle(&mut self, shuffle: bool) {
@@ -208,6 +232,24 @@ mod tests {
         assert_eq!(queue.next(RepeatMode::Off, true), None);
         queue.is_mix = true;
         assert_eq!(queue.next(RepeatMode::All, true), None);
+    }
+
+    #[test]
+    fn upcoming_lists_the_next_tracks_without_repeating_them() {
+        let mut queue = QueueState::default();
+        queue.replace(
+            (1..=4).map(|id| (id, QueueSource::Local)).collect(),
+            0,
+            false,
+        );
+        assert_eq!(queue.upcoming(RepeatMode::Off, true, 2), [1, 2]);
+        assert_eq!(queue.upcoming(RepeatMode::All, true, 4), [1, 2, 3]);
+        queue.move_to(1);
+        assert_eq!(queue.upcoming(RepeatMode::Off, true, 2), [2, 3]);
+        queue.move_to(3);
+        assert!(queue.upcoming(RepeatMode::Off, true, 2).is_empty());
+        assert_eq!(queue.upcoming(RepeatMode::All, true, 2), [0, 1]);
+        assert!(queue.upcoming(RepeatMode::One, true, 2).is_empty());
     }
 
     #[test]

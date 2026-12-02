@@ -1,6 +1,7 @@
 mod app;
 mod config;
 mod core;
+mod logging;
 mod ui;
 
 use app::App;
@@ -41,9 +42,17 @@ impl Drop for TerminalSession {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    logging::init();
     let cli_paths: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
 
-    let mut app = App::new(cli_paths).map_err(|e| io::Error::other(e))?;
+    let mut app = match App::new(cli_paths) {
+        Ok(app) => app,
+        Err(error) => {
+            logging::error("startup", &error);
+            return Err(io::Error::other(error).into());
+        }
+    };
+    logging::info("интерфейс запущен");
 
     enable_raw_mode()?;
     let mut session = TerminalSession::default();
@@ -56,6 +65,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let (caps, replay) = probe(&mut stdout);
     session.protocol = caps.protocol();
+    logging::info(format!(
+        "графика: {} · ячейка {:?}",
+        caps.description(),
+        caps.cell_size()
+    ));
     app.graphics.set_caps(caps);
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
@@ -63,8 +77,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut replay = replay.into_iter();
 
-    let frame_budget = Duration::from_millis(33); // ~30 fps
+    // 40 fps while something actually moves; gestures and modal screens stay
+    // at their own budgets. Idle playback costs almost nothing.
+    const ANIMATED_BUDGET: Duration = Duration::from_millis(25);
+    const MODAL_BUDGET: Duration = Duration::from_millis(100);
+    const IDLE_BUDGET: Duration = Duration::from_millis(150);
     let mut last_tick = Instant::now();
+    let mut last_slow_log = Instant::now() - Duration::from_secs(60);
 
     let res = (|| -> io::Result<()> {
         while !app.should_quit {
@@ -86,8 +105,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
 
-            let elapsed = now.elapsed();
-            let timeout = frame_budget.saturating_sub(elapsed);
+            let frame_time = now.elapsed();
+            if frame_time >= Duration::from_millis(120)
+                && last_slow_log.elapsed() >= Duration::from_secs(10)
+            {
+                last_slow_log = Instant::now();
+                logging::warn(format!(
+                    "медленный кадр: {} мс · {}",
+                    frame_time.as_millis(),
+                    app.graphics.caps().description()
+                ));
+            }
+            let budget = if app.has_modal() {
+                MODAL_BUDGET
+            } else if app.wants_animation() {
+                ANIMATED_BUDGET
+            } else {
+                IDLE_BUDGET
+            };
+            let timeout = budget.saturating_sub(frame_time);
             if event::poll(timeout)? {
                 let evt = event::read()?;
                 ui::input::handle_event(&mut app, evt);
@@ -104,6 +140,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(())
     })();
 
+    if let Err(error) = &res {
+        logging::error("ui-loop", error.to_string());
+    } else {
+        logging::info("выход: приложение закрыто");
+    }
     let cleanup = app.graphics.cleanup(terminal.backend_mut());
     if res.is_err() || cleanup.is_err() {
         let _ = ui::terminal_graphics::erase_all(session.protocol, terminal.backend_mut());
@@ -111,8 +152,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     drop(session);
     let config_error = app.shutdown();
     if let Some(error) = config_error {
+        logging::error("config", error);
         eprintln!("{error}");
     }
+    if let Err(error) = &cleanup {
+        logging::error("graphics-cleanup", error.to_string());
+    }
+    logging::info("завершение работы");
     res?;
     cleanup?;
     Ok(())
