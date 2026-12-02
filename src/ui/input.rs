@@ -154,6 +154,7 @@ fn handle_key(app: &mut App, key: KeyEvent) {
                 KeyCode::Char('i' | 'I') => Some(SettingsAction::InstallHelper),
                 KeyCode::Char('p' | 'P') => Some(SettingsAction::SoundCloudProxy),
                 KeyCode::Char('b' | 'B') => Some(SettingsAction::ScBrowser),
+                KeyCode::Char('x' | 'X') => Some(SettingsAction::ScClearCache),
                 KeyCode::Char('a' | 'A') => Some(SettingsAction::Icons),
                 KeyCode::F(12) => Some(SettingsAction::Logs),
                 KeyCode::Enter => Some(settings::focused(app)),

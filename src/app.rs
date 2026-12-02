@@ -108,6 +108,8 @@ pub struct App {
     pub ytm: YtmState,
     pub ym: YmState,
     pub sc: ScState,
+    pub sc_cache_bytes: u64,
+    pub sc_cache_files: usize,
     catalog_tx: Sender<CatalogRequest>,
     catalog_rx: Receiver<CatalogResponse>,
     resolve_tx: Sender<ResolveRequest>,
@@ -176,6 +178,16 @@ pub struct App {
 impl App {
     pub fn new(cli_paths: Vec<PathBuf>) -> Result<Self, String> {
         let config = load_config();
+        let sc_cache_dir = crate::core::sc::api::cache_dir();
+        if config.sc_clear_cache_on_start {
+            let freed = crate::core::sc::api::clear_cache(&sc_cache_dir);
+            crate::logging::info(&format!(
+                "SoundCloud: кэш очищен при запуске, освобождено {}",
+                crate::core::sc::api::format_size(freed)
+            ));
+        } else {
+            crate::core::sc::api::enforce_cache_limit(&sc_cache_dir);
+        }
         let startup = resolve_startup_library(&cli_paths, &config);
         let (roots, persist_roots, show_folder_picker, startup_status) = match startup {
             StartupLibrary::Ready { roots, origin } => {
@@ -199,6 +211,7 @@ impl App {
         app.status_msg = startup_status.map(|message| (message, Instant::now()));
         app.roots = deduplicate_roots(roots);
         app.local.cache_path = Some(library_cache_path());
+        app.refresh_sc_cache_stats();
         app.start_library_scan();
         app.restore_ytm_account();
         if persist_roots {
@@ -264,6 +277,8 @@ impl App {
             ytm: YtmState::default(),
             ym: YmState::default(),
             sc: ScState::default(),
+            sc_cache_bytes: 0,
+            sc_cache_files: 0,
             catalog_tx,
             catalog_rx,
             resolve_tx,
@@ -480,12 +495,15 @@ impl App {
                         }
                     }
                 }
-                StreamResult::ScDownload(result) => match result {
-                    Ok((title, path)) => {
-                        self.set_status(format!("Скачано: {title} → {}", path.display()))
+                StreamResult::ScDownload(result) => {
+                    match result {
+                        Ok((title, path)) => {
+                            self.set_status(format!("Скачано: {title} → {}", path.display()))
+                        }
+                        Err(message) => self.set_status(message),
                     }
-                    Err(message) => self.set_status(message),
-                },
+                    self.refresh_sc_cache_stats();
+                }
                 StreamResult::YtHelperInstalled(path) => {
                     self.ytm.helper_installing = false;
                     self.ytm.helper_error = None;
@@ -1153,8 +1171,35 @@ impl App {
         self.audio_devices = list_output_devices();
         self.audio_devices.sort();
         self.audio_devices.dedup();
+        self.refresh_sc_cache_stats();
         self.show_settings = true;
         self.hitboxes.invalidate();
+    }
+
+    pub fn refresh_sc_cache_stats(&mut self) {
+        let (bytes, files) = crate::core::sc::api::cache_stats(&crate::core::sc::api::cache_dir());
+        self.sc_cache_bytes = bytes;
+        self.sc_cache_files = files;
+    }
+
+    pub fn clear_sc_cache(&mut self) {
+        let freed = crate::core::sc::api::clear_cache(&crate::core::sc::api::cache_dir());
+        self.refresh_sc_cache_stats();
+        self.set_status(format!(
+            "Кэш SoundCloud очищен: освобождено {}",
+            crate::core::sc::api::format_size(freed)
+        ));
+    }
+
+    pub fn toggle_sc_clear_on_start(&mut self) {
+        self.config.sc_clear_cache_on_start = !self.config.sc_clear_cache_on_start;
+        let enabled = self.config.sc_clear_cache_on_start;
+        self.persist_config();
+        self.set_status(if enabled {
+            "Кэш SoundCloud будет очищаться при запуске"
+        } else {
+            "Очистка кэша SoundCloud при запуске выключена"
+        });
     }
 
     pub fn close_settings(&mut self) {

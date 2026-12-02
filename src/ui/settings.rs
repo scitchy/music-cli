@@ -22,6 +22,8 @@ pub enum SettingsAction {
     ScLoginToken,
     ScLoginBrowser,
     ScLogout,
+    ScClearCache,
+    ScClearOnStart,
     YtmAccount(AccountAction),
     PlayerView,
     Visualizer,
@@ -355,6 +357,33 @@ fn rows(app: &App) -> Vec<Row> {
         rows.push(Row::info("sc_login_status", status.clone()));
     }
 
+    rows.push(Row::section("Кэш SoundCloud"));
+    rows.push(Row::info(
+        "sc_cache_size",
+        format!(
+            "{} из {} · файлов: {}",
+            crate::core::sc::api::format_size(app.sc_cache_bytes),
+            crate::core::sc::api::format_size(crate::core::sc::api::CACHE_LIMIT_BYTES),
+            app.sc_cache_files
+        ),
+    ));
+    rows.push(Row::action(
+        SettingsAction::ScClearCache,
+        "Очистить кэш сейчас [X]",
+    ));
+    rows.push(Row::action(
+        SettingsAction::ScClearOnStart,
+        if app.config.sc_clear_cache_on_start {
+            "Очищать при запуске · да"
+        } else {
+            "Очищать при запуске · нет"
+        },
+    ));
+    rows.push(Row::info(
+        "sc_cache_hint",
+        "лимит 2 ГБ · старые треки удаляются сами",
+    ));
+
     rows.push(Row::section("Интерфейс"));
     rows.extend([
         Row::action(
@@ -443,6 +472,8 @@ pub fn activate(app: &mut App, action: SettingsAction) {
             app.sc_start_login();
         }
         SettingsAction::ScLogout => app.sc_logout(),
+        SettingsAction::ScClearCache => app.clear_sc_cache(),
+        SettingsAction::ScClearOnStart => app.toggle_sc_clear_on_start(),
         SettingsAction::YtmAccount(action) => app.ytm_account_action(action),
         SettingsAction::PlayerView => app.cycle_player_view(),
         SettingsAction::Visualizer => app.cycle_visualizer_mode(),

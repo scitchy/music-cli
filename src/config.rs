@@ -46,6 +46,9 @@ pub struct AppConfig {
     /// Браузер, из которого SoundCloud забирает cookies (`opera`, `chrome`, …).
     #[serde(default)]
     pub sc_browser: Option<String>,
+    /// Удалять кэш SoundCloud при запуске приложения.
+    #[serde(default)]
+    pub sc_clear_cache_on_start: bool,
     #[serde(flatten)]
     extra: BTreeMap<String, serde_json::Value>,
 }
@@ -94,6 +97,7 @@ impl Default for AppConfig {
             sc_token: None,
             sc_username: None,
             sc_browser: None,
+            sc_clear_cache_on_start: false,
             extra: BTreeMap::new(),
         }
     }
@@ -262,6 +266,7 @@ fn merge_config_changes(saved: &mut AppConfig, previous: &AppConfig, current: &A
         sc_token,
         sc_username,
         sc_browser,
+        sc_clear_cache_on_start,
     );
     let current_output = (&current.audio_device, current.output_mode);
     let previous_output = (&previous.audio_device, previous.output_mode);

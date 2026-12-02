@@ -480,7 +480,10 @@ impl ScApi {
                 ),
             };
             match result {
-                Ok(path) => return Ok(path),
+                Ok(path) => {
+                    enforce_cache_limit(&dir);
+                    return Ok(path);
+                }
                 Err(error) => last_error = Some(error),
             }
         }
@@ -1105,6 +1108,85 @@ fn replace_file(temp: &Path, destination: &Path) -> Result<(), String> {
         .map_err(|error| format!("Не удалось сохранить кэш SoundCloud: {error}"))
 }
 
+/// Предельный размер кэша SoundCloud: 2 ГБ.
+pub const CACHE_LIMIT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+fn cache_entries(dir: &Path) -> Vec<(std::time::SystemTime, u64, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let metadata = entry.metadata().ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            Some((
+                metadata.modified().unwrap_or(std::time::UNIX_EPOCH),
+                metadata.len(),
+                entry.path(),
+            ))
+        })
+        .collect()
+}
+
+/// Сколько байт и файлов лежит в кэше.
+pub fn cache_stats(dir: &Path) -> (u64, usize) {
+    let entries = cache_entries(dir);
+    (
+        entries.iter().map(|(_, size, _)| *size).sum(),
+        entries.len(),
+    )
+}
+
+/// Удаляет самые старые треки, пока кэш не влезет в лимит.
+pub fn enforce_cache_limit(dir: &Path) {
+    enforce_cache_limit_at(dir, CACHE_LIMIT_BYTES);
+}
+
+fn enforce_cache_limit_at(dir: &Path, limit: u64) {
+    let mut entries = cache_entries(dir);
+    let mut total: u64 = entries.iter().map(|(_, size, _)| *size).sum();
+    if total <= limit {
+        return;
+    }
+    entries.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.2.cmp(&right.2)));
+    for (_, size, path) in entries {
+        if total <= limit {
+            break;
+        }
+        // Файл может быть занят плеером: тогда пропускаем и берём следующий.
+        if std::fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(size);
+        }
+    }
+}
+
+/// Полностью очищает кэш и возвращает освобождённое место.
+pub fn clear_cache(dir: &Path) -> u64 {
+    let mut freed = 0;
+    for (_, size, path) in cache_entries(dir) {
+        if std::fs::remove_file(&path).is_ok() {
+            freed += size;
+        }
+    }
+    freed
+}
+
+pub fn format_size(bytes: u64) -> String {
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let bytes_f = bytes as f64;
+    if bytes_f >= GB {
+        format!("{:.1} ГБ", bytes_f / GB)
+    } else if bytes_f >= MB {
+        format!("{:.0} МБ", bytes_f / MB)
+    } else {
+        format!("{} КБ", bytes / 1024)
+    }
+}
+
 // ----- Вход через браузер --------------------------------------------------
 
 /// Браузеры, из которых `yt-dlp` умеет забирать cookies.
@@ -1680,6 +1762,74 @@ mod tests {
             duration_ms: None,
             thumbnail: None,
         }
+    }
+
+    fn cache_test_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("music-cli-sc-cache-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_sized(path: &Path, bytes: usize) {
+        std::fs::write(path, vec![0u8; bytes]).unwrap();
+    }
+
+    fn set_modified(path: &Path, seconds: u64) {
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_times(
+            std::fs::FileTimes::new()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds)),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn cache_limit_evicts_oldest_tracks_first() {
+        let dir = cache_test_dir("limit");
+        let old = dir.join("old.m4a");
+        let mid = dir.join("mid.mp3");
+        let new = dir.join("new.opus");
+        for (path, age) in [(&old, 10), (&mid, 20), (&new, 30)] {
+            write_sized(path, 100);
+            set_modified(path, 1_700_000_000 + age);
+        }
+        enforce_cache_limit_at(&dir, 250);
+        assert!(!old.exists());
+        assert!(mid.exists());
+        assert!(new.exists());
+        assert_eq!(cache_stats(&dir), (200, 2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cache_limit_keeps_everything_when_under_limit() {
+        let dir = cache_test_dir("under");
+        write_sized(&dir.join("a.m4a"), 100);
+        write_sized(&dir.join("b.m4a"), 100);
+        enforce_cache_limit_at(&dir, 250);
+        assert_eq!(cache_stats(&dir), (200, 2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_cache_removes_partial_downloads_too() {
+        let dir = cache_test_dir("clear");
+        write_sized(&dir.join("track.m4a"), 120);
+        write_sized(&dir.join(".track-1.part"), 80);
+        assert_eq!(cache_stats(&dir), (200, 2));
+        assert_eq!(clear_cache(&dir), 200);
+        assert_eq!(cache_stats(&dir), (0, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn formats_cache_sizes() {
+        assert_eq!(format_size(0), "0 КБ");
+        assert_eq!(format_size(1536), "1 КБ");
+        assert_eq!(format_size(5 * 1024 * 1024), "5 МБ");
+        assert_eq!(format_size(CACHE_LIMIT_BYTES), "2.0 ГБ");
     }
 
     #[test]
