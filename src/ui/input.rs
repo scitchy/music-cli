@@ -607,6 +607,7 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
             }
             HitAction::Sort => app.cycle_sort(false),
             HitAction::TrackList => app.click_active_list_row(usize::from(point.y - target.rect.y)),
+            HitAction::YmView(view) => app.ym_switch_view(view),
             HitAction::Volume if app.showing_ytm() => {
                 let fraction = f32::from(point.x - target.rect.x)
                     / f32::from(target.rect.width.saturating_sub(1).max(1));
@@ -623,6 +624,7 @@ mod tests {
     use crate::config::AppConfig;
     use crate::core::queue::QueueSource;
     use crate::core::types::{TransportState, VisualizerMode};
+    use crate::core::ym::model::YmView;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -796,6 +798,33 @@ mod tests {
             "клик запустил не тот трек: {:?}",
             current.source
         );
+    }
+
+    #[test]
+    fn clicking_a_yandex_hint_switches_the_view() {
+        let (mut app, _commands, _events) = App::for_test(AppConfig::default());
+        app.switch_tab(SourceTab::Yandex);
+
+        let mut terminal = Terminal::new(TestBackend::new(200, 36)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let rect = app
+            .hitboxes
+            .target(&HitAction::YmView(YmView::Likes))
+            .expect("подсказка F4 «лайки» не кликабельна")
+            .rect;
+        handle_event(
+            &mut app,
+            Event::Mouse(MouseEvent {
+                column: rect.x + 1,
+                row: rect.y,
+                kind: MouseEventKind::Down(MouseButton::Left),
+                modifiers: KeyModifiers::NONE,
+            }),
+        );
+
+        assert_eq!(app.ym.view, YmView::Likes);
     }
 }
 

@@ -1,6 +1,7 @@
 use crate::app::local::LocalView;
 use crate::app::ytm_account::CollectionAction;
 use crate::core::types::SourceTab;
+use crate::core::ym::model::YmView;
 use crate::ui::settings::SettingsAction;
 use ratatui::layout::{Position, Rect};
 
@@ -44,6 +45,7 @@ pub enum HitAction {
     YtmMoodScroll(isize),
     Sort,
     TrackList,
+    YmView(YmView),
     SettingsViewport,
     Settings(SettingsAction),
 }

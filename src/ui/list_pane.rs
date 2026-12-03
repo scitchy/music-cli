@@ -1,7 +1,7 @@
 use crate::app::App;
 use crate::app::local::{EntryStatus, LocalLocation, LocalRowKey, LocalView};
 use crate::core::types::{SourceTab, format_time_ms};
-use crate::core::ym::model::YmTrackItem;
+use crate::core::ym::model::{YmTrackItem, YmView};
 use crate::ui::hitboxes::HitAction;
 use crate::ui::icons::{self, fit_cells};
 use ratatui::Frame;
@@ -117,7 +117,7 @@ fn draw_search_and_sort(frame: &mut Frame, app: &mut App, area: Rect) {
 ///
 /// Строка собирается из целых сегментов: если места не хватает, хвостовые
 /// подсказки не рисуются, а вёрстка поиска выше не сжимается.
-fn draw_tab_hints(frame: &mut Frame, app: &App, area: Rect) {
+fn draw_tab_hints(frame: &mut Frame, app: &mut App, area: Rect) {
     let hints: &[(&str, &str)] = match app.active_tab {
         SourceTab::YouTube => return,
         SourceTab::Local => &[
@@ -155,7 +155,19 @@ fn draw_tab_hints(frame: &mut Frame, app: &App, area: Rect) {
         ],
     };
 
-    draw_hint_row(frame, area, hints);
+    let actions: &[Option<HitAction>] = match app.active_tab {
+        SourceTab::Yandex => &[
+            None,
+            Some(HitAction::YmView(YmView::Search)),
+            Some(HitAction::YmView(YmView::Wave)),
+            Some(HitAction::YmView(YmView::Playlists)),
+            Some(HitAction::YmView(YmView::Likes)),
+            None,
+            None,
+        ],
+        _ => &[],
+    };
+    draw_hint_row_with_actions(frame, Some(app), area, hints, actions);
 }
 
 /// Рисует строку подсказок из целых сегментов «клавиша действие».
@@ -163,6 +175,16 @@ fn draw_tab_hints(frame: &mut Frame, app: &App, area: Rect) {
 /// Если места не хватает, хвостовые сегменты пропускаются целиком — так
 /// подсказки никогда не обрезаются посередине и не выходят за панель.
 pub(crate) fn draw_hint_row(frame: &mut Frame, area: Rect, hints: &[(&str, &str)]) {
+    draw_hint_row_with_actions(frame, None, area, hints, &[]);
+}
+
+fn draw_hint_row_with_actions(
+    frame: &mut Frame,
+    mut app: Option<&mut App>,
+    area: Rect,
+    hints: &[(&str, &str)],
+    actions: &[Option<HitAction>],
+) {
     let key_style = Style::default()
         .fg(Color::Rgb(150, 161, 181))
         .add_modifier(Modifier::BOLD);
@@ -178,10 +200,17 @@ pub(crate) fn draw_hint_row(frame: &mut Frame, area: Rect, hints: &[(&str, &str)
             spans.push(Span::styled("  ", dim));
             used += 2;
         }
+        let key_start = used;
         spans.push(Span::styled(*key, key_style));
         spans.push(Span::styled(" ", dim));
         spans.push(Span::styled(*action, dim));
         used += icons::cells(key) + 1 + icons::cells(action);
+        if let Some(Some(action)) = actions.get(index) {
+            let rect = Rect::new(area.x + key_start, area.y, used - key_start, 1);
+            if let Some(app) = app.as_deref_mut() {
+                app.hitboxes.add(rect, action.clone());
+            }
+        }
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
@@ -849,7 +878,6 @@ fn draw_ym_list(frame: &mut Frame, app: &mut App, area: Rect) {
         area
     };
 
-    use crate::core::ym::model::YmView;
     let view = app.ym.view;
     match view {
         YmView::Search => draw_ym_search_view(frame, app, area),
@@ -917,7 +945,6 @@ fn draw_ym_wave_view(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn draw_ym_playlists_view(frame: &mut Frame, app: &mut App, area: Rect) {
-    use crate::core::ym::model::YmView;
     if app.ym.view == YmView::PlaylistTracks {
         // Показываем треки открытого плейлиста.
         let (tracks, mut scroll) = (
