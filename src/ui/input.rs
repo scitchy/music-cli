@@ -755,6 +755,48 @@ mod tests {
         press(&mut app, KeyCode::Esc);
         assert!(!app.search_focused);
     }
+
+    fn ym_track(id: u64, title: &str) -> crate::core::ym::model::YmTrackItem {
+        crate::core::ym::model::YmTrackItem {
+            id,
+            album_id: Some(id + 100),
+            title: title.to_string(),
+            artist: "Исполнитель".to_string(),
+            duration_ms: Some(180_000),
+            thumbnail: None,
+        }
+    }
+
+    #[test]
+    fn clicking_a_yandex_row_selects_and_plays_that_track() {
+        let (mut app, _commands, _events) = App::for_test(AppConfig::default());
+        app.switch_tab(SourceTab::Yandex);
+        app.ym.results = vec![ym_track(1, "Первая"), ym_track(2, "Вторая")];
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut app))
+            .unwrap();
+        let rect = app.hitboxes.target(&HitAction::TrackList).unwrap().rect;
+        handle_event(
+            &mut app,
+            Event::Mouse(MouseEvent {
+                column: rect.x,
+                row: rect.y + 1,
+                kind: MouseEventKind::Down(MouseButton::Left),
+                modifiers: KeyModifiers::NONE,
+            }),
+        );
+
+        assert_eq!(app.ym.selected, 1);
+        assert_eq!(app.queue.position(), Some(1));
+        let current = app.queue.current().expect("трек не встал в очередь");
+        assert!(
+            matches!(&current.source, QueueSource::Ym(item) if item.id == 2),
+            "клик запустил не тот трек: {:?}",
+            current.source
+        );
+    }
 }
 
 #[cfg(test)]

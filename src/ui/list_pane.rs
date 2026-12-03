@@ -589,6 +589,19 @@ fn sc_hitbox(app: &mut App, area: Rect, len: usize, scroll: usize) {
     }
 }
 
+fn ym_hitbox(app: &mut App, area: Rect, len: usize, scroll: usize) {
+    let visible = area.height.min(len.saturating_sub(scroll) as u16);
+    if visible > 0 {
+        app.hitboxes.add(
+            Rect {
+                height: visible,
+                ..area
+            },
+            HitAction::TrackList,
+        );
+    }
+}
+
 fn draw_sc_search_view(frame: &mut Frame, app: &mut App, area: Rect) {
     let (tracks, mut scroll) = (app.sc.results.as_slice(), app.sc.scroll);
     if tracks.is_empty() {
@@ -869,8 +882,10 @@ fn draw_ym_search_view(frame: &mut Frame, app: &mut App, area: Rect) {
         frame.render_widget(Paragraph::new(lines), area);
         return;
     }
+    let len = tracks.len();
     draw_ym_track_list(frame, area, tracks, app.ym.selected, &mut scroll);
     app.ym.scroll = scroll;
+    ym_hitbox(app, area, len, scroll);
 }
 
 fn draw_ym_wave_view(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -895,8 +910,10 @@ fn draw_ym_wave_view(frame: &mut Frame, app: &mut App, area: Rect) {
         );
         return;
     }
+    let len = tracks.len();
     draw_ym_track_list(frame, area, tracks, app.ym.wave_selected, &mut scroll);
     app.ym.wave_scroll = scroll;
+    ym_hitbox(app, area, len, scroll);
 }
 
 fn draw_ym_playlists_view(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -925,6 +942,7 @@ fn draw_ym_playlists_view(frame: &mut Frame, app: &mut App, area: Rect) {
             );
             return;
         }
+        let len = tracks.len();
         draw_ym_track_list(
             frame,
             area,
@@ -933,6 +951,7 @@ fn draw_ym_playlists_view(frame: &mut Frame, app: &mut App, area: Rect) {
             &mut scroll,
         );
         app.ym.playlist_tracks_scroll = scroll;
+        ym_hitbox(app, area, len, scroll);
         return;
     }
 
@@ -1016,8 +1035,10 @@ fn draw_ym_likes_view(frame: &mut Frame, app: &mut App, area: Rect) {
         );
         return;
     }
+    let len = tracks.len();
     draw_ym_track_list(frame, area, tracks, app.ym.likes_selected, &mut scroll);
     app.ym.likes_scroll = scroll;
+    ym_hitbox(app, area, len, scroll);
 }
 
 #[cfg(test)]
